@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141517">
+<title>QRS — Self-auditing financial decision engine</title>
+<script src="https://bash.tv/bash/v1.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 24 24%27%3E%3Crect width=%2724%27 height=%2724%27 rx=%276%27 fill=%27%235fa883%27/%3E%3Cpath d=%27M7.5 12.3l3 3 6-6.5%27 fill=%27none%27 stroke=%27white%27 stroke-width=%272.4%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three-addons/" } }</script>
+</head>
+<body>
+<div id="app" data-view="chat">
+  <div id="scrim"></div>
+  <aside id="side" class="pane" aria-label="Sources, decisions and track record">
+    <div class="brand">
+      <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M12 2.8l8 4.6v9.2l-8 4.6-8-4.6V7.4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M8.6 12.2l2.3 2.3 4.5-4.9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+      <div class="brand-text"><b>QRS</b><span>Self-auditing decision engine</span></div>
+      <button class="icon-btn side-close" id="side-close" aria-label="Close panel"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    </div>
+    <div class="side-scroll">
+      <section class="side-sec">
+        <div class="sec-head"><h2>Sources <span class="count" id="files-count"></span></h2><button class="link-btn" id="side-upload"><svg viewBox="0 0 24 24" width="13" height="13"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none"/></svg>Upload</button></div>
+        <ul id="file-list" class="file-list"></ul>
+      </section>
+      <section class="side-sec">
+        <div class="sec-head"><h2>Chats <span class="count" id="chat-count"></span></h2></div>
+        <ul id="chat-list" class="chat-list"></ul>
+      </section>
+      <section class="side-sec">
+        <div class="sec-head"><h2>Decisions <span class="count" id="dec-count"></span></h2></div>
+        <ul id="decision-list" class="decision-list"></ul>
+      </section>
+      <section class="side-sec">
+        <div class="sec-head"><h2>Track record</h2></div>
+        <div id="track" class="track"></div>
+      </section>
+    </div>
+    <div class="side-foot"><button class="link-btn danger" id="erase">Erase all workspace data</button></div>
+  </aside>
+
+  <main id="chat" class="pane">
+    <header class="ws-head">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open sources and decisions"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <div class="ws-title"><b>Workspace</b><span id="chat-sub"></span></div>
+      <div class="head-tools">
+        <button class="btn ghost sm" id="rules-btn" aria-haspopup="dialog" title="How the audit checks every analysis"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg><span>Audit rules</span></button>
+        <button class="icon-btn sm" id="disclaimer-btn" aria-haspopup="dialog" aria-label="Financial disclaimer" title="Financial disclaimer"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg></button>
+      </div>
+      <div class="engine-pill" id="engine-pill" title=""><span class="live-dot"></span><span id="engine-pill-text">Engine ready</span></div>
+      <button class="btn ghost sm" id="new-chat" title="Clear the conversation. Decisions and sources are kept."><svg viewBox="0 0 24 24" width="14" height="14"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>New chat</span></button>
+    </header>
+    <div id="thread" aria-live="polite"></div>
+    <form id="composer" autocomplete="off">
+      <div id="attach-row"></div>
+      <div class="compose-box">
+        <textarea id="input" rows="2" placeholder="Ask a financial question, or report an actual outcome…" aria-label="Message"></textarea>
+        <div class="compose-bar">
+          <button type="button" class="btn ghost sm attach" id="attach-btn" title="Attach financial files"><svg viewBox="0 0 24 24" width="16" height="16"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M21 11.5l-8.6 8.6a5.5 5.5 0 01-7.8-7.8l8.6-8.6a3.7 3.7 0 015.2 5.2l-8.6 8.6a1.8 1.8 0 01-2.6-2.6l8-8"/></svg><span>Attach files</span></button>
+          <span class="compose-hint" id="compose-hint"></span>
+          <span class="kbd-hint"><kbd>Enter</kbd> to send · <kbd>Shift</kbd> <kbd>Enter</kbd> new line</span>
+          <button type="submit" id="send" class="btn primary send"><span>Analyse</span><svg viewBox="0 0 24 24" width="15" height="15"><path d="M5 12h14m-5-5l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        </div>
+      </div>
+      <input type="file" id="file-input" multiple accept=".pdf,.csv,.tsv,.xlsx,.xls,.xlsm,.ods,.docx,.txt,.md,.json,.png,.jpg,.jpeg,.tif,.tiff,.webp,.bmp" hidden>
+    </form>
+    <div id="drop" hidden><div><svg viewBox="0 0 24 24" width="34" height="34"><path d="M12 16V4m0 0l-5 5m5-5l5 5M4 20h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg><div>Drop files to add them as sources</div></div></div>
+  </main>
+
+  <section id="inspector" class="pane" aria-label="Decision inspector">
+    <div id="insp-empty" class="insp-empty">
+      <h3 id="insp-empty-title">No decision in this chat yet</h3>
+      <p id="insp-empty-text">The audit report for an analysis in this chat appears here.</p>
+    </div>
+    <div id="insp" hidden>
+      <header class="insp-head">
+        <div class="insp-title">
+          <div class="insp-row"><span id="insp-id" class="insp-id"></span><span id="insp-verdict"></span></div>
+          <div id="insp-q" class="insp-q"></div>
+        </div>
+        <div class="insp-actions">
+          <button class="icon-btn" id="insp-expand" title="Widen panel" aria-label="Widen panel"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5H5v4M15 5h4v4M9 19H5v-4M15 19h4v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+          <button class="btn sm" id="dl-trace" title="Download the machine-readable decision trace (JSON)"><svg viewBox="0 0 24 24" width="13" height="13"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg><span>Trace</span></button>
+          <button class="btn sm" id="dl-report" title="Download the audit report (Markdown)"><svg viewBox="0 0 24 24" width="13" height="13"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg><span>Report</span></button>
+        </div>
+      </header>
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="report" class="on">Audit report</button>
+        <button role="tab" data-tab="graph">Evidence graph</button>
+        <button role="tab" data-tab="trace">Decision trace</button>
+      </nav>
+      <div id="tab-report" class="tab-body"></div>
+      <div id="tab-graph" class="tab-body" hidden>
+        <div id="graph-wrap">
+          <div id="g3d"></div>
+          <div id="cy" hidden></div>
+          <div class="graph-tools">
+            <div class="seg" id="g-mode"><button data-mode="3d" class="on">3D</button><button data-mode="2d">2D</button></div>
+            <button class="btn sm" id="g-fit">Reset</button>
+            <button class="btn sm" id="g-expand"><span>Expand</span></button>
+          </div>
+          <div class="graph-hint" id="graph-hint"></div>
+          <div id="graph-legend"></div>
+        </div>
+        <div id="node-detail" class="node-detail"></div>
+      </div>
+      <div id="tab-trace" class="tab-body" hidden>
+        <div class="trace-bar"><div class="seg" id="trace-mode"><button data-mode="read" class="on">Readable</button><button data-mode="json">JSON</button></div><span class="muted" id="trace-meta"></span><button class="btn sm" id="copy-trace">Copy JSON</button></div>
+        <div id="trace-read"></div>
+        <pre id="trace-pre" hidden></pre>
+      </div>
+    </div>
+  </section>
+
+  <nav id="mobile-nav">
+    <button data-view="history"><span>Records</span></button>
+    <button data-view="chat" class="on"><span>Chat</span></button>
+    <button data-view="decision"><span>Audit</span><i class="dot" id="nav-dot" hidden></i></button>
+  </nav>
+</div>
+
+<div id="confirm" hidden><div class="confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title"><h4 id="confirm-title"></h4><p id="confirm-text"></p><div class="confirm-actions"><button class="btn sm" id="confirm-no">Cancel</button><button class="btn sm danger" id="confirm-yes">Delete</button></div></div></div>
+<div id="menu" class="pop" hidden></div>
+<div id="modal" hidden><div class="modal-card" role="dialog" aria-modal="true"><button class="icon-btn close" id="modal-close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><div id="modal-body"></div></div></div>
+<div id="rules" class="sheet-overlay" hidden><aside class="rules-panel" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+  <header class="rp-head"><div><h3 id="rules-title">Audit Rules &amp; Methodology</h3><p>What the independent audit checks, and how.</p></div><button class="icon-btn" id="rules-close" aria-label="Close"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></header>
+  <nav class="rp-nav" id="rules-nav"></nav>
+  <div class="rp-body" id="rules-body"><p class="muted">Loading the rules…</p></div>
+</aside></div>
+<div id="disclaimer" class="dlg-overlay" hidden><div class="disc-card" role="dialog" aria-modal="true" aria-labelledby="disc-title">
+  <div class="disc-head"><h4 id="disc-title">Financial Disclaimer</h4><button class="icon-btn" id="disc-close" aria-label="Close"><svg viewBox="0 0 24 24" width="17" height="17"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+  <p>QRS provides AI-generated financial analysis for informational and educational purposes only. It does not provide personalized financial, investment, tax, or legal advice.</p>
+  <p>QRS-generated conclusions may contain errors, omissions, or incomplete information. Financial decisions involve risk, and past performance does not guarantee future results.</p>
+  <p>Independently verify important information and consult a qualified financial professional before making significant financial decisions. You are responsible for your own financial decisions.</p>
+  <div class="disc-actions"><button class="btn sm" id="disc-ok">I understand</button></div>
+</div></div>
+<div id="toasts" aria-live="polite"></div>
+
+<script src="/vendor/cytoscape.min.js"></script>
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/purify.min.js"></script>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

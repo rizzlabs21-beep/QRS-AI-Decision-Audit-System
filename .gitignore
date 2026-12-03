@@ -1,0 +1,34 @@
+# Dependencies (reinstall with `npm install`)
+node_modules/
+
+# Runtime data: the SQLite database and uploaded user files. Never commit.
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs, caches and build artifacts
+*.log
+npm-debug.log*
+.npm/
+.cache/
+coverage/
+dist/
+build/
+__pycache__/
+*.pyc
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

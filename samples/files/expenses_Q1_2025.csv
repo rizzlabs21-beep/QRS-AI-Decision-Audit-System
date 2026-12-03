@@ -1,0 +1,50 @@
+Date,Employee,Category,Vendor,Amount,Currency
+2025-01-01,J. Moreno,Travel,Skyline Air,561.38,USD
+2025-01-08,K. Osei,Meals,Corner Bistro,76.93,USD
+2025-01-15,L. Chen,Meals,Corner Bistro,78.11,USD
+2025-01-22,L. Chen,Office,PaperCo,103.29,USD
+2025-01-01,J. Moreno,Travel,MetroCab,333.31,USD
+2025-01-08,A. Patel,Travel,MetroCab,486.54,USD
+2025-01-15,R. Novak,Travel,MetroCab,409.21,USD
+2025-01-22,K. Osei,Travel,MetroCab,293.27,USD
+2025-01-01,L. Chen,Training,LearnHub,402.78,USD
+2025-01-08,R. Novak,Office,PaperCo,119.66,USD
+2025-01-15,R. Novak,Software,CloudSuite,208.39,USD
+2025-01-22,J. Moreno,Meals,Corner Bistro,18500.00,USD
+2025-01-01,R. Novak,Software,CloudSuite,200.62,USD
+2025-01-08,R. Novak,Office,PaperCo,106.51,USD
+2025-01-15,K. Osei,Travel,Skyline Air,343.89,USD
+2025-01-22,A. Patel,Office,PaperCo,84.34,USD
+2025-02-01,J. Moreno,Training,LearnHub,225.37,USD
+2025-02-08,R. Novak,Software,CloudSuite,271.57,USD
+2025-02-15,K. Osei,Office,PaperCo,65.92,USD
+2025-02-22,K. Osei,Meals,Corner Bistro,,USD
+2025-02-01,L. Chen,Meals,Corner Bistro,66.65,USD
+2025-02-08,K. Osei,Meals,Corner Bistro,86.14,USD
+2025-02-15,L. Chen,Training,LearnHub,387.84,USD
+2025-02-22,L. Chen,Office,PaperCo,90.36,USD
+2025-02-01,L. Chen,Training,LearnHub,321.08,USD
+2025-02-08,J. Moreno,Meals,Corner Bistro,69.52,USD
+2025-02-15,L. Chen,Meals,Corner Bistro,59.35,USD
+2025-02-22,R. Novak,Training,LearnHub,241.10,USD
+2025-02-01,A. Patel,Travel,Skyline Air,388.69,USD
+2025-02-08,J. Moreno,Travel,Skyline Air,586.72,USD
+2025-02-15,K. Osei,Office,PaperCo,64.39,USD
+2025-02-22,R. Novak,Office,PaperCo,63.92,USD
+2025-03-01,R. Novak,Training,LearnHub,459.36,USD
+2025-03-08,J. Moreno,Training,LearnHub,423.12,USD
+2025-03-15,A. Patel,Travel,Skyline Air,335.43,USD
+2025-03-22,J. Moreno,Travel,Skyline Air,459.26,USD
+2025-03-01,L. Chen,Travel,MetroCab,416.43,USD
+2025-03-08,J. Moreno,Meals,Corner Bistro,84.87,USD
+2025-03-15,A. Patel,Software,CloudSuite,315.70,USD
+2025-03-22,R. Novak,Software,CloudSuite,144.57,USD
+2025-03-01,A. Patel,Office,PaperCo,120.39,USD
+2025-03-08,R. Novak,Training,LearnHub,262.68,USD
+2025-03-15,J. Moreno,Office,PaperCo,102.92,USD
+2025-03-22,K. Osei,Meals,Corner Bistro,49.86,USD
+2025-03-01,L. Chen,Travel,Skyline Air,510.53,USD
+2025-03-08,A. Patel,Travel,MetroCab,419.39,USD
+2025-03-15,A. Patel,Travel,Skyline Air,560.79,USD
+2025-03-22,A. Patel,Travel,MetroCab,552.06,USD
+2025-02-08,J. Moreno,Travel,Skyline Air,586.72,USD
