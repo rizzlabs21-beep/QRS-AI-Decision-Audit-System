@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS chats (
   id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, created_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_chats_ws ON chats(workspace_id, created_at);
+CREATE TABLE IF NOT EXISTS decision_outcomes (
+  id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, decision_id TEXT NOT NULL, category TEXT, actual TEXT, note TEXT,
+  comparison TEXT, supersedes TEXT, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_dout_ws ON decision_outcomes(workspace_id, created_at);
 `);
 // Conversations: every message and decision belongs to exactly one chat.
 for (const t of ['messages', 'decisions']) {
@@ -78,7 +83,7 @@ const q = {
     FROM chats c WHERE c.workspace_id = ? ORDER BY COALESCE(updated_at, c.created_at) DESC`),
   insertDecision: db.prepare(`INSERT INTO decisions (id, workspace_id, seq, created_at, question, category, conclusion, verdict, evidence_level, model, supersedes, analysis, audit, confidence, trace, message_id, chat_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`),
   nextSeq: db.prepare(`SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM decisions WHERE workspace_id = ?`),
-  listDecisions: db.prepare(`SELECT id, seq, chat_id, created_at, question, category, conclusion, verdict, evidence_level, supersedes FROM decisions WHERE workspace_id = ? ORDER BY seq DESC`),
+  listDecisions: db.prepare(`SELECT id, seq, chat_id, created_at, question, category, conclusion, verdict, evidence_level, supersedes, json_extract(trace, '$.inputs.files') AS input_files FROM decisions WHERE workspace_id = ? ORDER BY seq DESC`),
   getDecision: db.prepare(`SELECT * FROM decisions WHERE workspace_id = ? AND id = ?`),
   allDecisionsFull: db.prepare(`SELECT * FROM decisions WHERE workspace_id = ? ORDER BY seq`),
   insertOutcome: db.prepare(`INSERT INTO outcomes (id, workspace_id, decision_id, prediction_id, category, actual, unit, verification, evidence, comparison, created_at, message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`),
@@ -119,6 +124,18 @@ module.exports = {
     for (const r of rows) { const f = hydrateFile(r); if (f.status === 'failed') continue; try { up.run(S(fn(f)), f.id); n++; } catch (e) { console.error('recheck', f.id, e.message); } }
     return n;
   },
+  // table files stored without the Python validation result (and whose original file still exists)
+  filesNeedingValidation() {
+    return db.prepare("SELECT id, name, path FROM files WHERE deleted_at IS NULL AND extract IS NOT NULL AND status != 'failed' AND json_type(extract, '$.validation') IS NULL").all()
+      .filter((r) => r.path && fs.existsSync(r.path) && /\.(xlsx|xlsm|csv|tsv)$/i.test(r.name));
+  },
+  setFileValidation(id, validation, checksFn) {
+    const r = db.prepare('SELECT * FROM files WHERE id = ?').get(id);
+    if (!r) return;
+    const f = hydrateFile(r);
+    f.extract.validation = validation;
+    db.prepare('UPDATE files SET extract = ?, checks = ? WHERE id = ?').run(S(f.extract), S(checksFn(f)), id);
+  },
   activeFiles(ws) { return q.listFiles.all(ws).map((r) => hydrateFile(q.getFile.get(ws, r.id))); },
   deleteFile(ws, id) {
     const f = q.getFile.get(ws, id);
@@ -126,6 +143,10 @@ module.exports = {
     q.deleteFile.run(now(), ws, id);
   },
   addMessage(m) { q.insertMsg.run(m.id, m.workspace_id, m.role, m.content, S(m.meta), m.created_at || now(), m.chat_id); },
+  // the newest message of each chat, when it is a question that never got an answer
+  unansweredQuestions() {
+    return db.prepare(`SELECT m.* FROM messages m WHERE m.role = 'user' AND m.chat_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.workspace_id = m.workspace_id AND n.chat_id = m.chat_id AND n.role = 'assistant' AND (n.created_at > m.created_at OR json_extract(n.meta, '$.retry.message_id') = m.id)) AND NOT EXISTS (SELECT 1 FROM messages u WHERE u.workspace_id = m.workspace_id AND u.chat_id = m.chat_id AND u.created_at > m.created_at)`).all().map((r) => ({ ...r, meta: J(r.meta) }));
+  },
   listMessages(ws, chatId) { return q.listMsgs.all(ws, chatId).map((r) => ({ ...r, meta: J(r.meta) })); },
   createChat(ws) { const id = `chat_${require('crypto').randomBytes(6).toString('hex')}`; q.insertChat.run(id, ws, now()); return id; },
   getChat(ws, id) { return id ? q.getChat.get(ws, id) || null : null; },
@@ -144,6 +165,10 @@ module.exports = {
   listSnapshots(ws) { return q.listSnaps.all(ws).map((r) => ({ ...r, stats: J(r.stats) })); },
   addEvent(ws, decisionId, type, payload) { q.insertEvent.run(ws, decisionId, type, S(payload), now()); },
   eventsFor(ws, id) { return q.eventsFor.all(ws, id).map((r) => ({ ...r, payload: J(r.payload) })); },
+  // append-only: a later report for the same decision replaces the earlier one in statistics; both are kept
+  addDecisionOutcome(o) { db.prepare('INSERT INTO decision_outcomes (id, workspace_id, decision_id, category, actual, note, comparison, supersedes, created_at) VALUES (?,?,?,?,?,?,?,?,?)').run(o.id, o.workspace_id, o.decision_id, o.category, o.actual, o.note, S(o.comparison), o.supersedes, now()); },
+  listDecisionOutcomes(ws) { return db.prepare('SELECT * FROM decision_outcomes WHERE workspace_id = ? ORDER BY created_at, rowid').all(ws).map((r) => ({ ...r, comparison: J(r.comparison) })); },
+  decisionOutcomesFor(ws, id) { return db.prepare('SELECT * FROM decision_outcomes WHERE workspace_id = ? AND decision_id = ? ORDER BY created_at, rowid').all(ws, id).map((r) => ({ ...r, comparison: J(r.comparison) })); },
   clearChat(ws, chatId) { q.clearWs.forEach((s) => s.run(ws, chatId)); },
   // Remove one decision and everything that belongs only to it: its question/answer messages,
   // outcomes, events and reliability history. The reliability history is then rebuilt from the
@@ -156,6 +181,7 @@ module.exports = {
       const outs = q.outcomesFor.all(ws, id).map((o) => o.id);
       for (const oid of outs) db.prepare('DELETE FROM reliability_snapshots WHERE workspace_id = ? AND outcome_id = ?').run(ws, oid);
       db.prepare('DELETE FROM outcomes WHERE workspace_id = ? AND decision_id = ?').run(ws, id);
+      db.prepare('DELETE FROM decision_outcomes WHERE workspace_id = ? AND decision_id = ?').run(ws, id);
       db.prepare('DELETE FROM decision_events WHERE workspace_id = ? AND decision_id = ?').run(ws, id);
       db.prepare("DELETE FROM decision_events WHERE workspace_id = ? AND json_extract(payload, '$.decision_id') = ?").run(ws, id);
       db.prepare('UPDATE decisions SET supersedes = NULL WHERE workspace_id = ? AND supersedes = ?').run(ws, id);
@@ -173,6 +199,6 @@ module.exports = {
   },
   eraseWorkspace(ws) {
     for (const f of q.listFiles.all(ws)) { const r = q.getFile.get(ws, f.id); if (r && r.path) { try { fs.unlinkSync(r.path); } catch {} } }
-    for (const t of ['files', 'messages', 'decisions', 'outcomes', 'reliability_snapshots', 'decision_events', 'chats']) db.prepare(`DELETE FROM ${t} WHERE workspace_id = ?`).run(ws);
+    for (const t of ['files', 'messages', 'decisions', 'outcomes', 'reliability_snapshots', 'decision_events', 'chats', 'decision_outcomes']) db.prepare(`DELETE FROM ${t} WHERE workspace_id = ?`).run(ws);
   },
 };

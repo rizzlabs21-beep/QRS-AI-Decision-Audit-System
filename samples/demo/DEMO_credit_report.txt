@@ -1,0 +1,5 @@
+SYNTHETIC DEMO DATA - fictional applicant, not a real person or business
+Credit report extract - Harbor Lane Bakery LLC (fictional)
+Report date: 2026-11-28
+Credit score: 720
+Late payments: none reported

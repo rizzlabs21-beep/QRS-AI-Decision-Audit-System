@@ -1,0 +1,5 @@
+SYNTHETIC DEMO DATA - fictional applicant, not a real person or business
+Harbor Lane Bakery LLC (fictional) - Business tax return summary
+Tax year: 2025
+Filed: 2026-03-10
+Annual revenue reported: $120,000

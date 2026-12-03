@@ -1,6 +1,6 @@
 // Deterministic access to extracted source data by locator, plus integrity checks
 // that run on every uploaded file without involving the AI model.
-const { parseNumber, numbersInText, colLetter, colIndex } = require('./parsers');
+const { parseNumber, numbersInText, wordNumbers, colLetter, colIndex } = require('./parsers');
 const ST = require('./statements');
 
 function parseA1(ref) {
@@ -151,17 +151,18 @@ function resolveDocument(file, locator, label, rawValue) {
   const pages = file.extract.pages || [];
   if (!pages.length) return { ok: false, reason: 'not_found', note: `${file.name} has no readable text.` };
   const { page, line } = parsePageLocator(locator);
-  const target = parseNumber(rawValue);
+  const target = parseNumber(rawValue) ?? ((w) => (w.length === 1 ? w[0].value : null))(wordNumbers(String(rawValue || '').trim()));
   const lab = normalise(label);
   const hits = [];
   const labelLines = [];
   for (const pg of pages) {
     pg.lines.forEach((text, i) => {
       const nums = numbersInText(text);
+      const withWords = [...nums, ...wordNumbers(text)]; // a count written as a word can be cited, but never contradicts
       const nl = normalise(text);
       const hasLabel = lab && lab.length >= 3 && nl.includes(lab);
       if (hasLabel) labelLines.push({ page: pg.n, line: i + 1, text, nums });
-      if (target !== null && nums.some((x) => Math.abs(x.value - target) <= 1e-9 * Math.max(1, Math.abs(target)) || Math.abs(Math.abs(x.value) - Math.abs(target)) < 1e-9 && /\(/.test(x.raw))) {
+      if (target !== null && withWords.some((x) => Math.abs(x.value - target) <= 1e-9 * Math.max(1, Math.abs(target)) || Math.abs(Math.abs(x.value) - Math.abs(target)) < 1e-9 && /\(/.test(x.raw))) {
         hits.push({ page: pg.n, line: i + 1, text, hasLabel });
       }
     });
@@ -326,7 +327,11 @@ function recordChecks(file) {
       const vals = data.map((d) => ({ r: d.r, raw: d.row[c], n: parseNumber(d.row[c]) }));
       const numeric = vals.filter((v) => v.n !== null);
       if (numeric.length < data.length * 0.6) return;
-      const missing = vals.filter((v) => v.n === null);
+      // a row with only a label (a section heading such as "Operating expenses") is not a record with a gap
+      // so is a second header row above the first figures (e.g. "Line Item | Amount" under a title row)
+      const firstData = data.findIndex((d) => d.row.some((v) => parseNumber(v) !== null));
+      const heading = new Set(data.filter((d, i) => d.row.filter((v) => v !== '' && v != null).length <= 1 || (i < firstData && d.row.every((v) => v === '' || v == null || (typeof v === 'string' && parseNumber(v) === null)))).map((d) => d.r));
+      const missing = vals.filter((v) => v.n === null && !heading.has(v.r));
       if (missing.length) findings.push({ check: 'missing_values', ok: false, ref: `${sheet.name}!${colLetter(c)}`, message: `Column "${h}" has ${missing.length} missing or non-numeric value(s) (rows ${missing.slice(0, 6).map((m) => m.r + 1).join(', ')}${missing.length > 6 ? '…' : ''}).`, rows: missing.map((m) => m.r + 1) });
       if (numeric.length >= 8) {
         const sorted = numeric.map((v) => v.n).sort((a, b) => a - b);
@@ -398,10 +403,35 @@ function fmt(n) {
 function integrityChecks(file) {
   if (!file.extract || file.status === 'failed') return [];
   try {
-    return ST.linkDerived([...ST.totalChecks(file), ...ST.identityChecks(file), ...recordChecks(file), ...runningBalanceChecks(file)]);
+    const base = ST.linkDerived([...ST.totalChecks(file), ...ST.identityChecks(file), ...recordChecks(file), ...runningBalanceChecks(file)]);
+    return [...base, ...independentChecks(file, base)];
   } catch (e) {
     return [{ check: 'error', ok: false, message: `Integrity checks could not run: ${e.message}`, error: true }];
   }
+}
+
+// Python value validation and Rust exact re-checks (verify.js). They add what the checks above
+// cannot see and confirm what they computed; nothing they report is merged silently.
+function independentChecks(file, base) {
+  const V = require('./verify');
+  const out = [];
+  try {
+    const py = V.pythonChecks(file, base);
+    const rs = V.rustStatementChecks(file, [...base, ...py], ST.blocks(file));
+    // a reconciliation that fails only because of an already reported wrong total is the same problem
+    ST.linkDerived([...base.filter((c) => c.check === 'total_sum'), ...rs.checks]);
+    out.push(...py, ...rs.checks);
+    const v = file.extract.validation;
+    if (rs.summary && rs.summary.available) {
+      const s = rs.summary;
+      out.push({ check: 'cross_check', engine: 'rust', ok: s.totals_disagreeing_with_js === 0 && s.python_formulas_disagreeing === 0, severity: 'info',
+        message: `Independent exact-decimal re-check: ${s.totals_checked} total(s) re-added, ${s.reconciliations_checked} balance-sheet/cash-flow reconciliation(s), ${s.python_formulas_checked} formula result(s) and transaction sum(s) and ${s.margins_compared} margin(s) compared with the Python validator; ${s.totals_disagreeing_with_js + s.python_formulas_disagreeing} disagreement(s).` });
+    } else if (rs.summary) out.push({ check: 'cross_check', engine: 'rust', ok: false, severity: 'info', message: `Independent exact re-check did not run: ${rs.summary.reason}.` });
+    if (v && !v.available) out.push({ check: 'cross_check', engine: 'python', ok: false, severity: 'info', message: `Python value validation did not run: ${v.reason}.` });
+  } catch (e) {
+    out.push({ check: 'cross_check', ok: false, severity: 'info', message: `Independent checks could not run: ${e.message}` });
+  }
+  return out;
 }
 
 // ---------- compact view of a file for the model prompt ----------

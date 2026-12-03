@@ -1,0 +1,5 @@
+SYNTHETIC DEMO DATA - fictional applicant, not a real person or business
+Bank relationship note - Harbor Lane Bakery LLC (fictional)
+Date: 2026-11-20
+Two large deposits in the statement period were one-time transfers, not operating revenue.
+The amounts of these transfers are not stated in this note.

@@ -1,0 +1,22 @@
+[package]
+name = "qrs-verifier"
+version = "1.0.0"
+edition = "2021"
+description = "Independent deterministic verifier for the QRS audit engine: exact decimal recomputation, accounting reconciliation and audit-report consistency checks."
+publish = false
+
+[[bin]]
+name = "qrs-verify"
+path = "src/main.rs"
+
+[lib]
+name = "qrs_verifier"
+path = "src/lib.rs"
+
+[dependencies]
+# arbitrary_precision keeps every JSON number as its exact decimal literal, so no value passes through binary floating point
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+
+[profile.release]
+opt-level = 3
+debug = false

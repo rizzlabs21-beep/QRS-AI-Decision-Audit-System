@@ -8,11 +8,21 @@ const h = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<'
 let WS = localStorage.getItem('fde.ws');
 function newKey() { const b = new Uint8Array(24); crypto.getRandomValues(b); return [...b].map((x) => x.toString(16).padStart(2, '0')).join(''); }
 if (!WS || !/^[a-f0-9]{48}$/.test(WS)) { WS = newKey(); localStorage.setItem('fde.ws', WS); }
+// Every request has a time limit, so a stalled connection can never freeze the interface.
 async function api(path, opts = {}) {
-  const res = await fetch(path, { ...opts, headers: { 'x-workspace': WS, ...(opts.body && !(opts.body instanceof FormData) ? { 'content-type': 'application/json' } : {}), ...(opts.headers || {}) } });
-  const ct = res.headers.get('content-type') || '';
-  const data = ct.includes('json') ? await res.json() : await res.text();
-  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+  const { timeout = opts.body instanceof FormData ? 300000 : 25000, ...rest } = opts;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeout);
+  let res, data;
+  try {
+    res = await fetch(path, { ...rest, signal: ctrl.signal, headers: { 'x-workspace': WS, ...(rest.body && !(rest.body instanceof FormData) ? { 'content-type': 'application/json' } : {}), ...(rest.headers || {}) } });
+    const ct = res.headers.get('content-type') || '';
+    data = ct.includes('json') ? await res.json() : await res.text();
+  } catch (e) {
+    const err = new Error(e.name === 'AbortError' ? `The server did not answer within ${Math.round(timeout / 1000)} seconds.` : 'Could not reach the server. Check your connection.');
+    err.network = true; throw err;
+  } finally { clearTimeout(timer); }
+  if (!res.ok) { const err = new Error((data && data.error) || `Request failed (${res.status})`); err.status = res.status; throw err; }
   return data;
 }
 
@@ -23,7 +33,7 @@ const state = { files: [], decisions: [], chats: [], messages: [], chatId: null,
 // ---------- icons ----------
 const P = {
   check: 'M5 12.5l4.5 4.5L19 7.5', x: 'M7 7l10 10M17 7L7 17', alert: 'M12 8v5m0 3.5v.01', q: 'M9.5 9a2.5 2.5 0 115 .5c0 1.5-2.5 2-2.5 3.5m0 3v.01', minus: 'M7 12h10', arrow: 'M5 12h14m-5-5l5 5-5 5',
-  dots: 'M6 12h.01M12 12h.01M18 12h.01', doc: 'M7 3h7l5 5v13H7zM14 3v5h5', shield: 'M9 12l2 2 4-4M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z', chart: 'M4 19V9m5 10V5m5 14v-7m5 7V8', target: 'M12 21a9 9 0 100-18 9 9 0 000 18zm0-5a4 4 0 100-8 4 4 0 000 8z', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1',
+  refresh: 'M20 11a8 8 0 10-2.3 5.7M20 5v6h-6', play: 'M8 5.5v13l10-6.5z', code: 'M9 8l-4 4 4 4m6-8l4 4-4 4',   dots: 'M6 12h.01M12 12h.01M18 12h.01', doc: 'M7 3h7l5 5v13H7zM14 3v5h5', shield: 'M9 12l2 2 4-4M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V6l7-3z', chart: 'M4 19V9m5 10V5m5 14v-7m5 7V8', target: 'M12 21a9 9 0 100-18 9 9 0 000 18zm0-5a4 4 0 100-8 4 4 0 000 8z', link: 'M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1',
 };
 const ic = (n, s = 14, w = 2.2) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><path d="${P[n]}" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
@@ -162,8 +172,11 @@ function sparkline(points, color, max = 1) {
 async function renderTrack() {
   let r;
   try { r = await api('/api/reliability'); } catch { $('#track').innerHTML = '<div class="empty-small">Track record unavailable.</div>'; return; }
+  const tr = await api('/api/track-record').catch(() => null);
+  const t = tr && tr.overall;
+  const dec = t && t.outcomes ? `<div class="tr-big"><b>${t.correct}/${t.decided}</b><span class="muted">scored decisions correct</span></div><div class="tr-line muted">${t.false_positive} false positive · ${t.false_negative} false negative · ${t.unsupported_conclusion} unsupported · ${t.deferred} deferred</div>${t.errors_flagged_by_audit ? `<div class="tr-line muted">Errors flagged by the audit beforehand: ${h(t.errors_flagged_by_audit)}</div>` : ''}<div class="tr-line muted">${t.sufficient ? `Accuracy est. ${pct(t.accuracy_posterior_mean)}` : `${t.min_history - t.decided} more scored outcome${t.min_history - t.decided === 1 ? '' : 's'} before it adjusts confidence`}</div>` : '';
   const o = r.overall;
-  if (!o.n) { $('#track').innerHTML = '<div class="empty-small">No outcomes yet. When a forecast resolves, tell the chat the actual figure to measure accuracy.</div>'; return; }
+  if (!o.n) { $('#track').innerHTML = dec || '<div class="empty-small">No outcomes yet. Open a decision and record what actually happened, or tell the chat the actual figure of a forecast.</div>'; return; }
   const snaps = r.snapshots.filter((s) => s.category === 'all');
   const hr = snaps.map((s) => s.stats.hit_rate_posterior_mean);
   const mape = snaps.map((s) => s.stats.mape || 0);
@@ -172,7 +185,7 @@ async function renderTrack() {
     <div class="tr-line">${o.sufficient ? `Estimated hit rate <b>${pct(o.hit_rate_posterior_mean)}</b> <span class="muted">(90%: ${pct(o.hit_rate_interval_90[0])}–${pct(o.hit_rate_interval_90[1])})</span>` : `<span class="muted">${r.rules.min_history - o.n} more outcome${r.rules.min_history - o.n > 1 ? 's' : ''} needed for an estimate</span>`}</div>
     <div class="tr-line muted">Mean abs. error ${pct(o.mape, 1)}${o.bias !== null ? ` · ${o.bias > 0 ? 'under' : 'over'}-forecasts by ${pct(Math.abs(o.bias), 1)}` : ''}</div>
     ${snaps.length > 1 ? `<svg viewBox="0 0 240 60" preserveAspectRatio="none" aria-label="Reliability after each outcome"><line x1="0" y1="55" x2="240" y2="55" stroke="#2b2c30"/>${sparkline(hr, '#5fa883')}${sparkline(mape, '#d9776b', mmax)}</svg><div class="tr-legend"><span><i style="background:#5fa883"></i>est. hit rate</span><span><i style="background:#d9776b"></i>abs. error</span><span>after each outcome</span></div>` : ''}
-    ${r.categories.map((c) => `<div class="tr-cls"><b>${h(c.category.replace(/_/g, ' '))}</b><div class="muted">${c.hits}/${c.n} inside range${c.sufficient ? ` · est. ${pct(c.hit_rate_posterior_mean)}` : ''} · error ${pct(c.mape, 1)}</div></div>`).join('')}`;
+    ${r.categories.map((c) => `<div class="tr-cls"><b>${h(c.category.replace(/_/g, ' '))}</b><div class="muted">${c.hits}/${c.n} inside range${c.sufficient ? ` · est. ${pct(c.hit_rate_posterior_mean)}` : ''} · error ${pct(c.mape, 1)}</div></div>`).join('')}${dec ? `<div style="margin-top:12px">${dec}</div>` : ''}`;
 }
 
 function updateChatSub() {
@@ -199,7 +212,8 @@ function renderThread() {
   $('#chat').classList.toggle('empty', !msgs.length && !run);
   if (run && run.proc && run.proc.el.parentNode === t) run.proc.el.remove();
   if (!msgs.length && !run) {
-    t.innerHTML = `<div class="thread-empty"><p>Ask a financial question, or attach statements, spreadsheets, reports or scans to analyse.</p><p class="formats">PDF (including scans) · images · Excel · CSV · Word · text — up to 25 MB each</p></div>`;
+    t.innerHTML = `<div class="thread-empty"><p>Ask a financial question, or attach statements, spreadsheets, reports or scans to analyse.</p><p class="formats">PDF (including scans) · images · Excel · CSV · Word · text — up to 25 MB each</p><p class="demo-hint"><button class="btn sm" id="demo-empty">${ic('play', 13)}Load demo case</button><span class="muted">A synthetic small-business loan case. No upload needed.</span></p></div>`;
+    $('#demo-empty').onclick = () => $('#demo-btn').click(); updateAttract();
     return;
   }
   t.innerHTML = msgs.map(renderMsg).join('');
@@ -220,7 +234,8 @@ function renderMsg(m) {
   if (meta.unaudited_figures && meta.unaudited_figures.length) extra += `<div class="item warn" style="margin-top:10px">Figures in this reply that are not linked to recorded evidence: ${meta.unaudited_figures.map(h).join(', ')}</div>`;
   if (meta.outcomes) extra += meta.outcomes.map(outcomeCard).join('');
   if (meta.decision) extra += decisionCard(meta.decision);
-  return `<div class="msg assistant">${AV}<div class="body"><div class="bubble ${meta.kind === 'error' ? 'err' : ''}">${md(m.content)}${extra}</div>${m.created_at ? `<div class="time">${clock(m.created_at)}</div>` : ''}</div></div>`;
+  const retry = meta.kind === 'error' && meta.retry && m === state.messages[state.messages.length - 1] ? `<div class="retry-row"><button class="btn sm" data-retry="1">${ic('refresh', 13)}Retry</button>${meta.timeout ? '<span class="muted">The run hit its time limit.</span>' : ''}</div>` : '';
+  return `<div class="msg assistant">${AV}<div class="body"><div class="bubble ${meta.kind === 'error' ? 'err' : ''}">${md(m.content)}${extra}${retry}</div>${m.created_at ? `<div class="time">${clock(m.created_at)}</div>` : ''}</div></div>`;
 }
 
 function decisionCard(d) {
@@ -274,6 +289,7 @@ function outcomeCard(o) {
 }
 
 function bindMsg(root) {
+  $$('[data-retry]', root).forEach((b) => b.onclick = () => retryMessage(state.messages[state.messages.length - 1]));
   $$('[data-open]', root).forEach((b) => b.onclick = async () => { await selectDecision(b.dataset.open); showTab(b.dataset.tab); setView('decision'); });
 }
 
@@ -366,7 +382,7 @@ class Proc {
       return { k: 'Stage 1', h: 'Sources', p: busy ? `Reading ${m.uploads.length} uploaded document${m.uploads.length > 1 ? 's' : ''} and extracting financial information.` : 'Sources are ready. They are now available to every analysis in this workspace.', t: busy ? secs(el) : '' };
     }
     if (m.stage === 'sources') return { k: 'Stage 1 of 4', h: 'Sources', p: 'Identifying the available evidence and preparing it for analysis.', t: secs(el) };
-    if (m.stage === 'analysis') return m.failed ? { k: 'Stage 2 of 4', h: 'QRS analysis failed', p: 'The model did not return a usable analysis, so nothing was audited or recorded.', t: '' } : { k: 'Stage 2 of 4', h: 'QRS analysis', p: 'The QRS model is reading the evidence and drafting a structured analysis. Its answer is not trusted until the audit has checked it.', t: secs(el) };
+    if (m.stage === 'analysis') return m.failed ? { k: 'Stage 2 of 4', h: 'QRS analysis failed', p: 'The model did not return a usable analysis, so nothing was audited or recorded.', t: '' } : { k: 'Stage 2 of 4', h: 'QRS analysis', p: 'The QRS model is reading the evidence and drafting a structured analysis. Its answer is not trusted until the audit has checked it.', t: secs(el), extra: el > 45000 && this.deadline ? `<p class="proc-slow">Taking longer than usual. If no answer arrives, the run stops by itself in about ${Math.max(5, Math.round((this.deadline - Date.now()) / 1000))} s and offers Retry.</p>` : '' };
     if (m.stage === 'audit') return m.failed ? { k: 'Stage 3 of 4', h: 'Audit could not run', p: 'The answer is shown unaudited and no decision was recorded.', t: '' } : { k: 'Stage 3 of 4', h: 'Independent audit', p: 'Deterministic checks re-read the sources and recompute the model’s figures. The model is not asked to check itself.', t: secs(el) };
     if (m.stage === 'verdict') return this.verdictInfo;
     return { k: '', h: 'Starting', p: 'Sending your question to the engine.', t: secs(Date.now() - this.t0) };
@@ -375,6 +391,7 @@ class Proc {
     const m = this.m;
     const order = PSTAGES.map(([k]) => k);
     const cur = order.indexOf(m.stage);
+    if (state.onStage && this.mode !== 'upload') { try { state.onStage(m); } catch { /* narration only */ } }
     $('.proc-rail', this.el).innerHTML = this.mode === 'upload' ? '' : PSTAGES.map(([k, l], i) => {
       const st = m.failed && m.failed.stage === k ? 'fail' : m.skipped.has(k) ? 'skip' : i < cur ? 'done' : i === cur ? 'now' : '';
       return `<span class="ps ${st}"><i>${st === 'done' ? ic('check', 9, 3.4) : st === 'fail' ? ic('x', 9, 3.4) : i + 1}</i>${l}</span>`;
@@ -461,25 +478,58 @@ async function send(e) {
   if (!text || state.busy) return;
   if (state.pending.some((p) => p.uploading)) { toast('Wait for the files to finish reading.'); return; }
   const fileIds = state.pending.filter((p) => p.id && p.status !== 'failed').map((p) => p.id);
-  const fromChat = state.chatId;
-  state.busy = true; $('#send').disabled = true;
-  const userMsg = { role: 'user', content: text, meta: { files: fileIds }, created_at: new Date().toISOString() };
-  const run = { chatId: fromChat, userMsg, since: new Date(Date.now() - 60000).toISOString(), proc: new Proc('analysis'), result: null };
-  state.running = run; renderChats();
   state.pending = []; renderAttachRow();
   $('#input').value = ''; autosize();
+  await startRun({ text, fileIds });
+}
+
+// One analysis run. `retryOf` re-runs a question that is already in the conversation.
+async function startRun({ text, fileIds = [], retryOf = null, chatId = state.chatId, demo = false }) {
+  if (state.busy) return;
+  const fromChat = chatId;
+  state.busy = true; $('#send').disabled = true;
+  const userMsg = { role: 'user', content: retryOf ? '' : text, meta: { files: fileIds }, created_at: new Date().toISOString() };
+  const run = { chatId: fromChat, userMsg, text, fileIds, retryOf, since: new Date(Date.now() - 60000).toISOString(), proc: new Proc('analysis'), result: null };
+  state.running = run; renderChats();
   // a new analysis replaces whatever the inspector showed for this chat until its own decision exists
   clearInspector();
   renderThread();
   try {
     setEngineStatus('Starting');
-    const r = await api('/api/chat', { method: 'POST', body: JSON.stringify({ text, file_ids: fileIds, chat_id: fromChat }) });
+    const r = demo
+      ? await api('/api/demo', { method: 'POST', body: '{}', timeout: 30000 })
+      : await api('/api/chat', { method: 'POST', body: JSON.stringify({ text, file_ids: fileIds, chat_id: fromChat, retry_of: retryOf }), timeout: 30000 });
+    if (demo) { run.userMsg = { role: 'user', content: r.text, meta: { files: r.file_ids }, created_at: new Date().toISOString() }; run.text = r.text; run.fileIds = r.file_ids; }
     run.chatId = r.chat_id;
-    if (state.chatId === fromChat) setActiveChat(r.chat_id); // the new chat now exists on the server
+    run.deadline = Date.now() + (r.deadline_ms || 285000) + 20000;
+    run.proc.deadline = run.deadline;
+    if (state.chatId === fromChat || demo) setActiveChat(r.chat_id); // the new chat now exists on the server
+    if (demo) { state.messages = []; await refreshLists().catch(() => {}); renderThread(); }
     await runJob(r.job, run);
   } catch (err) {
+    if (err.status === 409) { await resumeActive(run, err); return; }
     await failRun(run, err);
   }
+}
+
+// Another run is still going in this workspace (for example after the connection dropped): follow it.
+async function resumeActive(run, err) {
+  const job = await api('/api/jobs/active').catch(() => ({ job: null }));
+  if (!job.job) return failRun(run, err);
+  run.chatId = job.chat_id; run.userMsg.content = ''; run.deadline = null;
+  if (state.chatId !== job.chat_id) { state.running = run; await loadChat(job.chat_id); }
+  toast('An earlier analysis is still running; showing its progress.');
+  await runJob(job.job, run);
+}
+
+// If the status of a run is lost, the conversation itself shows whether it produced an answer.
+async function recoverResult(run) {
+  if (!run.chatId) return null;
+  const { messages } = await api(`/api/messages?chat=${encodeURIComponent(run.chatId)}`).catch(() => ({ messages: [] }));
+  const qi = run.retryOf ? messages.findIndex((m) => m.id === run.retryOf) : messages.map((m) => m.role === 'user' && m.content === run.text).lastIndexOf(true);
+  if (qi < 0) return null;
+  const ans = messages.slice(qi + 1).filter((m) => m.role === 'assistant');
+  return ans.length ? ans[ans.length - 1] : null;
 }
 
 // Follow one server job to completion. Everything chat-specific is applied only if that chat is still active.
@@ -488,7 +538,8 @@ async function runJob(jobId, run) {
   let msg = null;
   try {
     let shown = 0, r = { stages: [], done: false };
-    let lastShow = 0;
+    let lastShow = 0, misses = 0;
+    const t0 = Date.now();
     for (;;) {
       if (shown < r.stages.length) {
         const ev = r.stages[shown];
@@ -501,9 +552,35 @@ async function runJob(jobId, run) {
       }
       if (r.done) break;
       await sleep(600);
-      r = await api(`/api/jobs/${jobId}`);
+      try {
+        const next = await api(`/api/jobs/${jobId}`, { timeout: 15000 });
+        r = next; misses = 0;
+        if (typeof r.deadline_in === 'number') { run.deadline = Date.now() + r.deadline_in + 20000; proc.deadline = run.deadline; }
+      } catch (err) {
+        if (err.status === 404) {
+          // the server no longer knows this run (e.g. it restarted): use the stored conversation instead
+          const found = await recoverResult(run);
+          if (found) { r = { ...r, done: true, result: { message: found } }; break; }
+          throw Object.assign(new Error('This analysis was interrupted before it finished (the server restarted). No decision was recorded.'), { retryable: true });
+        }
+        if (!err.network) throw err;
+        misses++;
+        if (misses >= 6) {
+          const found = await recoverResult(run);
+          if (found) { r = { ...r, done: true, result: { message: found } }; break; }
+          throw Object.assign(new Error('Lost contact with the server while waiting for the result.'), { retryable: true });
+        }
+        await sleep(Math.min(8000, 1500 * misses));
+      }
+      // hard stop on the browser side too, in case the server never reports back
+      if (Date.now() > (run.deadline || t0 + 330000)) {
+        const found = await recoverResult(run);
+        if (found) { r = { ...r, done: true, result: { message: found } }; break; }
+        throw Object.assign(new Error('No result arrived in time, so the browser stopped waiting.'), { retryable: true, timeout: true });
+      }
     }
     if (r.error) throw new Error(r.error);
+    if (!r.result || !r.result.message) throw Object.assign(new Error('The run ended without a result.'), { retryable: true });
     msg = r.result.message;
     msg.created_at = msg.created_at || new Date().toISOString();
     const meta = msg.meta || {};
@@ -526,8 +603,22 @@ async function runJob(jobId, run) {
 async function failRun(run, err) {
   const proc = run.proc;
   if (!proc.m.failed) { proc.m.failed = { stage: proc.m.stage || 'sources', error: err.message }; proc.render(); }
-  await sleep(2500);
-  await endRun(run, { role: 'assistant', content: `The request failed: ${err.message}`, meta: { kind: 'error' }, created_at: new Date().toISOString() });
+  await sleep(1500);
+  // the server may already have stored a retryable error for this question; prefer that copy
+  const stored = run.chatId ? await recoverResult(run).catch(() => null) : null;
+  if (stored) return endRun(run, stored);
+  await endRun(run, { role: 'assistant', content: `The request failed: ${err.message} Use Retry to run it again.`, meta: { kind: 'error', error: err.message, timeout: !!err.timeout, retry: { message_id: run.retryOf || null, text: run.text, file_ids: run.fileIds || [], local: true } }, created_at: new Date().toISOString() });
+}
+
+async function retryMessage(m) {
+  const r = (m.meta && m.meta.retry) || {};
+  if (state.busy) { toast('Wait for the current analysis to finish.'); return; }
+  // the question is on the server: re-run it in place; otherwise send the same text again
+  if (r.message_id) await startRun({ text: r.text || '', fileIds: r.file_ids || [], retryOf: r.message_id });
+  else if (r.text) {
+    const q = state.messages.filter((x) => x.role === 'user' && x.content === r.text && x.id).pop();
+    await startRun({ text: r.text, fileIds: r.file_ids || [], retryOf: q ? q.id : null });
+  }
 }
 async function endRun(run, msg) {
   run.proc.el.classList.add('leaving'); await sleep(300);
@@ -536,6 +627,7 @@ async function endRun(run, msg) {
   if (state.running === run) state.running = null;
   if (!state.current) updateInspectorEmpty();
   state.busy = false; $('#send').disabled = false; setEngineStatus(null);
+  const onEnd = state.onRunEnd; state.onRunEnd = null;
   if (state.chatId === run.chatId) {
     if (run.chatId) await reloadMessages(); // authoritative copy from the server
     if (state.chatId === run.chatId && msg && !state.messages.some((m) => m.id && m.id === msg.id)) {
@@ -545,12 +637,13 @@ async function endRun(run, msg) {
     renderThread();
   }
   refreshLists();
+  if (onEnd) onEnd(run, msg);
 }
 
 async function refreshLists() {
   const [f, d, c] = await Promise.all([api('/api/files'), api('/api/decisions'), api('/api/chats')]);
   state.files = f.files; state.decisions = d.decisions; state.chats = c.chats;
-  renderFiles(); renderDecisions(); renderChats(); renderTrack(); updateChatSub();
+  renderFiles(); renderDecisions(); renderChats(); renderTrack(); updateChatSub(); updateAttract();
 }
 
 // ---------- conversations ----------
@@ -723,15 +816,31 @@ function renderReport() {
   // key findings
   const F = [];
   a.errors.filter((e) => e.established).forEach((e) => F.push(['bad', 'x', `<b>${h(e.type.replace(/_/g, ' '))}</b> — ${h(e.description)}`, 'errors']));
-  a.contradictions.filter((x) => x.severity !== 'info' && x.type !== 'constraint_violation' && !a.errors.some((e) => e.established && x.refs.includes(e.ref))).forEach((x) => F.push(['bad', 'alert', `<b>${h(x.type.replace(/_/g, ' '))}</b> — ${h(x.description)}`, 'contradictions']));
+  a.contradictions.filter((x) => x.severity !== 'info' && x.type !== 'constraint_violation' && !(state.current.explain && x.type === 'conflicting_sources') && !a.errors.some((e) => e.established && x.refs.includes(e.ref))).forEach((x) => F.push(['bad', 'alert', `<b>${h(x.type.replace(/_/g, ' '))}</b> — ${h(x.description)}`, 'contradictions']));
   a.claims.filter((x) => x.status === 'refuted_assertion').forEach((x) => F.push(['ok', 'check', `<b>User claim tested</b> — ${h(x.reasons.join(' '))}`, 'claims']));
   a.constraints.forEach((k) => F.push([k.status === 'satisfied' ? 'ok' : k.status === 'violated' ? 'bad' : 'gap', k.status === 'satisfied' ? 'check' : k.status === 'violated' ? 'x' : 'q', `<b>Constraint ${h(k.status.replace(/_/g, ' '))}</b> — ${h(k.description)}`, 'constraints']));
   a.missing.filter((m) => m.materiality === 'high').forEach((m) => F.push(['gap', 'q', `<b>Missing</b> — ${h(m.text)}`, 'missing']));
   a.errors.filter((e) => !e.established).slice(0, 3).forEach((e) => F.push(['warn', 'alert', `<b>Suspected</b> — ${h(e.description)}`, 'errors']));
+  const X = state.current.explain;
+  if (X) {
+    const E = X.audit_effect;
+    if (E.unsupported_claims.length) F.unshift(['warn', 'alert', `<b>${E.unsupported_claims.length} claim${E.unsupported_claims.length > 1 ? 's' : ''} not fully supported</b> — ${E.unsupported_claims.map((c) => h(c.id)).join(', ')}`, 'effect']);
+    X.conflicts.filter((v) => v.status === 'confirmed').forEach((v) => F.unshift(['bad', 'alert', `<b>Conflicting evidence</b> — ${h(v.description)}`, 'conflicts']));
+  }
   if (F.length) html.push(`<div class="findings"><div class="f-h">Key findings</div>${F.slice(0, 6).map(([cls, icn, txt, target]) => `<button class="finding" data-jump="${target}"><span class="fi ${cls}">${ic(icn, 12, 2.8)}</span><span class="ft">${txt}</span></button>`).join('')}${F.length > 6 ? `<div class="f-more">${F.length - 6} more in the sections below</div>` : ''}</div>`);
   html.push('</div>');
+  if (X) {
+    const E = X.audit_effect, C = E.checked;
+    const EFF = { confirmed: ['ok', 'Confirmed'], qualified: ['warn', 'Qualified'], overridden: ['bad', 'Not supported'] };
+    html.push(`<div class="rep-actions"><button class="btn sm" data-act="json">${ic('code', 13)}View JSON</button><button class="btn sm" data-act="dl">${ic('arrow', 13)}Download audit record</button><span class="muted">${h('fin-decision-trace/1.1 · valid JSON')}</span></div>`);
+    html.push(sec('effect', 'What the audit changed', EFF[E.status][1], `<p class="eff-h">${h(E.headline)}</p>
+      <dl class="kv"><dt>Analysis</dt><dd>${h(E.analysis_stance_text)} <span class="muted">(${h(E.analysis_stance_basis)})</span></dd><dt>After audit</dt><dd><b>${h(E.final_stance_text)}</b></dd></dl>
+      <div class="eff-checked">Checked independently: <b>${C.facts}</b> fact${C.facts === 1 ? '' : 's'} re-read (${C.facts_verified} found in documents, ${C.facts_user} user-entered${C.facts_failed ? `, <span class="t-bad">${C.facts_failed} not found</span>` : ''}) · <b>${C.calculations}</b> calculation${C.calculations === 1 ? '' : 's'} recomputed (${C.calculations_reproduced} reproduced${C.calculations_incorrect ? `, <span class="t-bad">${C.calculations_incorrect} incorrect</span>` : ''}) · <b>${C.claims}</b> claim${C.claims === 1 ? '' : 's'} tested (${C.claims_not_supported ? `<span class="t-warn">${C.claims_not_supported} not fully supported</span>` : 'all supported'}) · <b>${C.conflicts_confirmed}</b> conflict${C.conflicts_confirmed === 1 ? '' : 's'} confirmed · <b>${C.rules}</b> rule${C.rules === 1 ? '' : 's'} evaluated${C.rules_violated ? ` (${C.rules_violated} violated)` : ''}</div>
+      ${E.findings.length ? `<div class="rel-h">Audit findings behind this</div>${E.findings.map((f) => `<div class="item ${/^Missing/.test(f) ? 'gap' : /conflict|incorrect|not match|could not be found/i.test(f) ? 'bad' : 'warn'}">${h(f)}</div>`).join('')}` : '<div class="note">No finding changed the conclusion.</div>'}
+      ${E.unsupported_claims.length ? `<div class="rel-h">Claims the evidence does not fully support</div>${E.unsupported_claims.map((c) => `<div class="item warn"><div class="row"><span><span class="mono">${h(c.id)}</span> ${h(c.text)}</span>${stChip(c.status)}</div><div class="meta">${h(c.kind)} · ${h(c.reason)}</div></div>`).join('')}` : ''}`, { open: true, cls: EFF[E.status][0] }));
+  }
 
-  html.push(sec('conclusion', 'QRS conclusion', null, `<div class="muted" style="font-size:12px;margin-bottom:6px">${new Date(d.created_at).toLocaleString()} · ${h(d.category.replace(/_/g, ' '))} · model ${h(d.model)}</div><div style="font-size:12.5px;margin-bottom:8px"><span class="muted">Question:</span> ${h(d.question)}</div><blockquote class="concl">${h(a.conclusion.statement || '(no conclusion stated)')}</blockquote>${a.verdict_reasons.length > 1 ? `<div class="rel-h">Why this verdict</div><ul class="why">${a.verdict_reasons.map((r) => `<li>${h(r)}</li>`).join('')}</ul>` : ''}`, { open: false }));
+  html.push(sec('conclusion', X ? 'Decision and rationale' : 'QRS conclusion', null, `<div class="muted" style="font-size:12px;margin-bottom:6px">${new Date(d.created_at).toLocaleString()} · ${h(d.category.replace(/_/g, ' '))} · model ${h(d.model)}</div><div style="font-size:12.5px;margin-bottom:8px"><span class="muted">Question:</span> ${h(d.question)}</div><blockquote class="concl">${h(a.conclusion.statement || '(no conclusion stated)')}</blockquote>${X && X.decision.rationale ? `<div style="font-size:12.5px;margin-bottom:8px"><span class="muted">Rationale (analysis):</span> ${h(X.decision.rationale)}</div>` : ''}${a.verdict_reasons.length > 1 ? `<div class="rel-h">Why this verdict</div><ul class="why">${a.verdict_reasons.map((r) => `<li>${h(r)}</li>`).join('')}</ul>` : ''}`, { open: false }));
 
   const evBody = ev.estimable
     ? `<div class="big">${h(ev.level)} <span class="muted" style="font-size:13px;font-weight:500">${ev.score}/100</span></div><div class="bar lv-${ev.level.split(' ')[0]}"><i style="width:${ev.score}%"></i></div>
@@ -746,23 +855,34 @@ function renderReport() {
       <p style="margin:4px 0 6px;font-size:12.5px">${h(hi.description)}</p>
       ${hi.n ? `<div class="factor"><span>Estimated hit rate (90% interval)</span><b>${pct(hi.hit_rate_posterior_mean)} (${pct(iv[0])}–${pct(iv[1])})</b></div><div class="factor"><span>Mean absolute error</span><b>${pct(hi.mape, 1)}</b></div><div class="factor"><span>Document-verified / user-reported</span><b>${hi.document_verified} / ${hi.user_reported}</b></div>` : ''}
       <div class="note"><b>Calibration:</b> ${h(cal.explanation)}</div>`;
-  html.push(sec('confidence', 'Confidence assessment', null, `<div class="conf-grid"><div class="conf"><h4>Evidence support · this decision</h4>${evBody}</div><div class="conf"><h4>Historical reliability${hi.category ? ` · ${h(hi.category.replace(/_/g, ' '))}` : ''}</h4>${hiBody}</div></div>`, { open: false }));
+  const confHow = X ? `<div class="note" style="margin:0 0 10px"><b>How this is produced:</b> ${h(X.confidence.how_it_is_produced)}</div>${X.confidence.model_self_reported.length ? `<div class="item warn" style="margin-bottom:10px">The answer states the model's own confidence (${X.confidence.model_self_reported.map((t) => `“${h(t)}”`).join('; ')}). ${h(X.confidence.model_self_reported_note)}</div>` : ''}${state.current.track && state.current.track.category.outcomes ? `<div class="note" style="margin:0 0 10px"><b>Decision track record:</b> ${h(state.current.track.description)}</div>` : ''}` : '';
+  html.push(sec('confidence', 'Confidence assessment', null, `${confHow}<div class="conf-grid"><div class="conf"><h4>Evidence support · this decision</h4>${evBody}</div><div class="conf"><h4>Historical reliability${hi.category ? ` · ${h(hi.category.replace(/_/g, ' '))}` : ''}</h4>${hiBody}</div></div>`, { open: false }));
 
   const charts = trendCharts(facts);
   if (charts) html.push(sec('charts', 'Figures in the evidence', null, charts, { open: false }));
 
   const badFacts = facts.filter((f) => ['mismatch', 'not_found', 'unsourced', 'invalid_locator', 'unreadable_source'].includes(f.status)).length;
-  html.push(sec('evidence', 'Evidence and sources', facts.length, facts.length ? `<div class="tbl"><table class="fig"><thead><tr><th>ID</th><th>Fact</th><th class="num">Value</th><th>Source</th><th>Verification</th></tr></thead><tbody>${facts.map((f) => `<tr><td class="mono">${h(f.id)}</td><td>${h(f.label)}${f.notes && f.notes.length ? `<div class="muted" style="font-size:11.5px">${h(f.notes.join(' '))}</div>` : ''}</td><td class="num">${fmtNum(f.claimed_value, f.unit)}${f.status === 'mismatch' && f.source_value !== undefined ? `<div class="t-bad" style="font-size:11.5px">source: ${fmtNum(f.source_value, f.unit)}</div>` : ''}</td><td style="min-width:130px">${srcText(f)}</td><td>${stChip(f.status)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No evidence was extracted.</p>', { open: false, cls: cntCls(badFacts, facts.some((f) => f.status === 'mismatch')) }));
+  const EI = X ? Object.fromEntries(X.evidence_items.map((i) => [i.id, i])) : {};
+  const TYPE_CLS = { observed: 'ok', extracted: 'ok', 'user-entered': 'user', inferred: 'assume' };
+  const srcCell = (f) => { const i = EI[f.id]; if (!i) return srcText(f); const dt = i.source_date && i.source_date.value ? `<div class="muted" style="font-size:11.5px" title="${h(i.source_date.basis || '')}">${h(String(i.source_date.value).slice(0, 10))}${i.source_date.basis && /stated/.test(i.source_date.basis) ? '' : i.source_type === 'user_message' ? '' : ''}</div>` : ''; return `${srcText(f)}${dt}${i.excerpt ? `<div class="excerpt">“${h(String(i.excerpt).slice(0, 220))}”</div>` : ''}`; };
+  const typeCell = (f) => { const i = EI[f.id]; return i ? `<span class="chip ${TYPE_CLS[i.evidence_type] || ''}" title="${h(i.evidence_type_note)}"><span class="cl">${h(i.evidence_type)}</span></span>` : ''; };
+  html.push(sec('evidence', 'Evidence and sources', facts.length, facts.length ? `<div class="tbl"><table class="fig"><thead><tr><th>ID</th><th>Fact</th><th class="num">Value</th><th>Type</th><th>Source, date and excerpt</th><th>Verification</th></tr></thead><tbody>${facts.map((f) => `<tr><td class="mono">${h(f.id)}</td><td>${h(f.label)}${f.notes && f.notes.length ? `<div class="muted" style="font-size:11.5px">${h(f.notes.join(' '))}</div>` : ''}</td><td class="num">${fmtNum(f.claimed_value, f.unit)}${f.status === 'mismatch' && f.source_value !== undefined ? `<div class="t-bad" style="font-size:11.5px">source: ${fmtNum(f.source_value, f.unit)}</div>` : ''}</td><td>${typeCell(f)}</td><td style="min-width:150px">${srcCell(f)}</td><td>${stChip(f.status)}</td></tr>`).join('')}</tbody></table></div>${X ? '<div class="note"><b>Observed</b>: read directly from a spreadsheet cell or range. <b>Extracted</b>: found in a document’s text (or a scan). <b>User-entered</b>: stated in the chat, not checked against a document. <b>Inferred</b>: general knowledge or computed. Calculations are listed under Calculation verification.</div>' : ''}` : '<p class="muted" style="margin:0">No evidence was extracted.</p>', { open: false, cls: cntCls(badFacts, facts.some((f) => f.status === 'mismatch')) }));
 
   html.push(sec('calcs', 'Calculation verification', calcs.length, calcs.length ? `<div class="tbl"><table class="fig"><thead><tr><th>ID</th><th>Calculation</th><th class="num">Stated</th><th class="num">Recomputed</th><th>Result</th></tr></thead><tbody>${calcs.map((x) => `<tr><td class="mono">${h(x.id)}</td><td>${h(x.description)}<div class="mono muted">${h(x.expression)}</div>${x.error ? `<div class="t-bad" style="font-size:11.5px">${h(x.error.cause)}</div>` : ''}</td><td class="num">${fmtNum(x.claimed, x.unit)}</td><td class="num">${fmtNum(x.recomputed, x.unit)}</td><td>${stChip(x.status)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No calculations recorded.</p>', { open: false, cls: cntCls(a.stats.calc_errors, true) }));
 
   html.push(sec('claims', 'Claims', a.claims.length, a.claims.map((x) => `<div class="item ${(ST[x.status] || [])[1] || ''}"><div class="row"><span><span class="mono">${h(x.id)}</span> ${h(x.text)}</span>${stChip(x.status)}</div><div class="meta">${h(x.kind)} · supported by ${x.supported_by.length ? x.supported_by.map(h).join(', ') : 'nothing cited'}${x.contradicted_by.length ? ` · contradicted by ${x.contradicted_by.map(h).join(', ')}` : ''}</div><div class="meta">${h(x.reasons.join(' '))}</div></div>`).join('') || '<p class="muted" style="margin:0">None.</p>', { cls: cntCls(a.claims.filter((x) => ['contradicted', 'undermined', 'unverified'].includes(x.status)).length, a.claims.some((x) => x.status === 'contradicted')) }));
+  if (X) html.push(sec('conflicts', 'Conflicting evidence', X.conflicts.length, X.conflicts.map((v) => `<div class="item ${v.status === 'confirmed' ? 'bad' : 'gap'}"><div class="row"><span><span class="mono">${h(v.id)}</span> ${h(v.description || '')}</span><span class="chip ${v.status === 'confirmed' ? 'bad' : ''}"><span class="cl">${h(v.status.replace(/_/g, ' '))}</span></span></div><div class="meta">${v.declared_by_analysis ? 'declared by the analysis' : 'found by the audit'}${v.between && v.between.length ? ` · between ${v.between.map(h).join(' and ')}` : ''}</div>${v.handling_by_analysis ? `<div class="meta"><b>Analysis handling:</b> ${h(v.handling_by_analysis)}</div>` : ''}<div class="meta"><b>Audit handling:</b> ${h(v.handling_by_audit)}</div></div>`).join('') || '<p class="muted" style="margin:0">No conflicting evidence found.</p>', { cls: cntCls(X.conflicts.filter((v) => v.status === 'confirmed').length, true) }));
   const realContra = a.contradictions.filter((x) => x.severity !== 'info').length;
   html.push(sec('contradictions', 'Contradictions', a.contradictions.length, a.contradictions.map((x) => `<div class="item ${x.severity === 'info' ? 'ok' : 'bad'}"><span class="mono">${h(x.id)}</span> ${h(x.description)}<div class="meta">${h(x.type.replace(/_/g, ' '))} · ${h(x.severity)}</div></div>`).join('') || '<p class="muted" style="margin:0">None detected.</p>', { cls: cntCls(realContra, true) }));
   html.push(sec('errors', 'Errors identified', a.errors.length, a.errors.map((e) => `<div class="item ${e.established ? 'bad' : 'warn'}"><b>${h(e.ref)}</b> · ${h(e.type.replace(/_/g, ' '))} · ${e.established ? 'established by evidence' : 'suspected, not proven'}<div>${h(e.description)}</div><div class="meta">Likely cause: ${h(e.likely_cause)}</div></div>`).join('') || '<p class="muted" style="margin:0">No errors established.</p>', { cls: cntCls(a.errors.length, a.errors.some((e) => e.established)) }));
-  html.push(sec('missing', 'Missing information', a.missing.length, a.missing.map((m) => `<div class="item gap">${h(m.text)}<div class="meta">${h(m.materiality)} materiality · flagged by ${h(m.origin)}</div></div>`).join('') || '<p class="muted" style="margin:0">None flagged.</p>', { cls: cntCls(a.missing.filter((m) => m.materiality === 'high').length, false) }));
+  const MI = X ? Object.fromEntries(X.missing_information.map((m) => [m.id, m])) : {};
+  html.push(sec('missing', 'Missing information', a.missing.length, a.missing.map((m) => `<div class="item gap">${h(m.text)}<div class="meta">${h(m.materiality)} materiality · flagged by ${h(m.origin)}</div>${MI[m.id] && MI[m.id].effect_by_analysis ? `<div class="meta">Why it matters: ${h(MI[m.id].effect_by_analysis)}</div>` : ''}${MI[m.id] ? `<div class="meta"><b>Effect on this decision:</b> ${h(MI[m.id].effect_on_decision)}</div>` : ''}</div>`).join('') || '<p class="muted" style="margin:0">None flagged.</p>', { cls: cntCls(a.missing.filter((m) => m.materiality === 'high').length, false) }));
   html.push(sec('assumptions', 'Assumptions', a.assumptions.length, a.assumptions.map((x) => `<div class="item assume"><span class="mono">${h(x.id)}</span> ${h(x.text)}<div class="meta">${h(x.impact || 'unrated')} impact${x.basis ? ` · basis: ${h(x.basis)}` : ''}${x.used_by && x.used_by.length ? ` · used by ${x.used_by.map(h).join(', ')}` : ''}</div></div>`).join('') || '<p class="muted" style="margin:0">None stated.</p>'));
-  if (a.constraints.length) html.push(sec('constraints', 'Constraints', a.constraints.length, a.constraints.map((k) => `<div class="item ${(ST[k.status] || [])[1] || ''}"><div class="row"><span><span class="mono">${h(k.id)}</span> ${h(k.description)}</span>${stChip(k.status)}</div><div class="meta">${k.evaluation && k.evaluation.left !== undefined ? `value ${fmtNum(k.evaluation.left)} ${h(k.evaluation.op || '')} ${k.evaluation.right !== undefined ? fmtNum(k.evaluation.right) : ''}` : h(k.evaluation && k.evaluation.error || '')} · ${h(k.origin || 'rule')}${k.origin === 'user' ? (k.origin_verified ? ' · wording found in chat' : ' · wording not found in chat') : ''}</div></div>`).join(''), { cls: cntCls(a.constraints.filter((k) => k.status !== 'satisfied').length, a.constraints.some((k) => k.status === 'violated')) }));
+  if (a.constraints.length) html.push(sec('constraints', 'Constraints', a.constraints.length, a.constraints.map((k) => `<div class="item ${(ST[k.status] || [])[1] || ''}"><div class="row"><span><span class="mono">${h(k.id)}</span> ${h(k.description)}</span>${stChip(k.status)}</div><div class="meta">${k.evaluation && k.evaluation.left !== undefined ? `value ${fmtNum(k.evaluation.left)} ${h(k.evaluation.op || '')} ${k.evaluation.right !== undefined ? fmtNum(k.evaluation.right) : ''}` : h(k.evaluation && k.evaluation.error || '')} · ${h(k.origin === 'user' ? 'user policy' : 'general rule applied by the analysis')}${k.origin === 'user' ? (k.origin_verified ? ' · wording found in chat' : ' · wording not found in chat') : ''}</div></div>`).join(''), { cls: cntCls(a.constraints.filter((k) => k.status !== 'satisfied').length, a.constraints.some((k) => k.status === 'violated')) }));
+  if (X) {
+    html.push(sec('limits', 'Policy constraints and limitations', X.limitations.length, `${X.constraints.length ? '' : '<div class="item gap">No policy constraint was checked.</div>'}${X.limitations.map((l) => `<div class="item">${h(l)}</div>`).join('')}`));
+    html.push(sec('unresolved', 'Error attribution and unresolved questions', X.unresolved_questions.length + X.error_attribution.length, `${X.error_attribution.map((e) => `<div class="item bad"><b>${h(e.ref)}</b> · ${h(e.type.replace(/_/g, ' '))}<div>${h(e.description)}</div><div class="meta">Likely cause: ${h(e.likely_cause)}</div></div>`).join('')}${X.unresolved_questions.map((q) => `<div class="item ${q.kind === 'contradiction' ? 'bad' : q.kind === 'missing_information' ? 'gap' : 'warn'}">${q.ref ? `<span class="mono">${h(q.ref)}</span> ` : ''}${h(q.text)}<div class="meta">${h(q.kind.replace(/_/g, ' '))} · open</div></div>`).join('')}${!X.unresolved_questions.length && !X.error_attribution.length ? '<p class="muted" style="margin:0">No established errors or open questions.</p>' : ''}`, { cls: cntCls(X.unresolved_questions.length, false) }));
+  }
   const failedChecks = (a.integrity || []).filter((x) => !x.ok);
   if ((a.integrity || []).length) html.push(sec('integrity', 'Source integrity checks', `${failedChecks.length ? `${failedChecks.length} failed` : 'all passed'} of ${a.integrity.length}`, (failedChecks.map((x) => `<div class="item ${x.severity === 'info' ? 'warn' : 'bad'}">${h(x.message)}<div class="meta">${h(x.file_name)} · ${h(x.check.replace(/_/g, ' '))}</div></div>`).join('') || '') + `<div class="note">${a.integrity.filter((x) => x.ok).length} checks passed: totals, accounting identities, statement balances and record consistency computed directly from the files.</div>`, { cls: failedChecks.length ? 'bad' : 'ok' }));
 
@@ -778,12 +898,55 @@ function renderReport() {
         ${outs.map((o) => `<div style="margin-top:8px">${rangeViz(o.comparison, p.unit)}<div class="meta">${stChip(o.verification)} recorded ${new Date(o.created_at).toLocaleString()} · error ${(o.comparison.pct_error * 100).toFixed(1)}%</div></div>`).join('') || '<div class="meta">No outcome yet. Tell the chat the actual figure when it is known.</div>'}</div>`;
     }).join(''), { open: false }));
   }
-  html.push(sec('history', 'Record history', events.length, events.map((e) => `<div class="meta" style="padding:2px 0">${new Date(e.created_at).toLocaleString()} · ${h(e.type.replace(/_/g, ' '))}${e.payload && e.payload.outcome_id ? ` (${h(e.payload.prediction_id)}, ${h(e.payload.verification.replace(/_/g, ' '))})` : ''}</div>`).join('') + '<div class="note">The original decision and audit are never edited. Outcomes and revisions are appended as new records.</div>'));
+  // actual outcome of the decision: entered after the fact, compared with the recommendation
+  {
+    const DO = state.current.decision_outcomes || [];
+    const LBL = { correct: ['ok', 'Correct'], false_positive: ['bad', 'False positive'], false_negative: ['bad', 'False negative'], unsupported_conclusion: ['bad', 'Unsupported conclusion'], deferred: ['', 'Deferred'], not_applicable: ['', 'Not scored'] };
+    const last = state.lastFeedback && state.lastFeedback.decision_id === d.id ? state.lastFeedback : null;
+    const preds = a.predictions.filter((p) => typeof p.predicted_value === 'number');
+    const body = `${last ? `<div class="item ok upd"><b>What updated</b>${last.changes.map((c) => `<div class="meta">• ${h(c)}</div>`).join('')}</div>` : ''}
+      ${DO.slice().reverse().map((o, i) => { const c = o.comparison, [cls, lbl] = LBL[c.error_type] || ['', c.error_type]; return `<div class="item ${cls || 'gap'}${i ? ' old' : ''}"><div class="row"><span>Actual: <b>${o.actual === 'favorable' ? 'went well' : 'went badly'}</b> · recommendation: ${h(c.analysis_stance_text)}</span><span class="chip ${cls}"><span class="cl">${h(lbl)}</span></span></div><div class="meta">${h(c.label)}</div><div class="meta">${h(c.audit_assessment)}</div>${(c.attribution || []).map((f) => `<div class="meta">• ${f.ref ? `<span class="mono">${h(f.ref)}</span> ` : ''}${h(f.kind.replace(/_/g, ' '))}: ${h(f.text)}</div>`).join('')}${c.attribution_note ? `<div class="meta muted">${h(c.attribution_note)}</div>` : ''}${o.note ? `<div class="meta">Note: ${h(o.note)}</div>` : ''}<div class="meta muted">${new Date(o.created_at).toLocaleString()} · ${h(o.id)}${i ? ' · replaced by a later report' : ''}</div></div>`; }).join('')}
+      <div class="oc-form">
+        <div class="oc-q">What actually happened?</div>
+        <div class="seg" id="oc-actual" role="radiogroup"><button type="button" data-v="favorable">Went well</button><button type="button" data-v="unfavorable">Went badly</button></div>
+        <div class="muted oc-hint">For a loan: repaid as agreed = went well; default or serious arrears = went badly.</div>
+        ${preds.length ? `<div class="oc-row"><select id="oc-pred"><option value="">No forecast value</option>${preds.map((p) => `<option value="${h(p.id)}">${h(p.id)} · ${h(p.target)}</option>`).join('')}</select><input id="oc-val" inputmode="decimal" placeholder="Actual value (optional)"></div>` : ''}
+        <textarea id="oc-note" rows="2" maxlength="2000" placeholder="What happened (optional)"></textarea>
+        <div class="oc-row"><button class="btn sm primary" id="oc-save" disabled>Record outcome</button><span class="muted oc-hint">Appended to the record. The decision and audit are not edited.</span></div>
+      </div>
+      ${state.current.track ? `<div class="note"><b>Track record:</b> ${h(state.current.track.description)}</div>` : ''}`;
+    html.push(sec('outcome', 'Actual outcome', DO.length || null, body, { open: !!last }));
+  }
+  html.push(sec('history', 'Record history', events.length, events.map((e) => `<div class="meta" style="padding:2px 0">${new Date(e.created_at).toLocaleString()} · ${h(e.type.replace(/_/g, ' '))}${e.payload && e.payload.outcome_id ? (e.payload.prediction_id ? ` (${h(e.payload.prediction_id)}, ${h(String(e.payload.verification || '').replace(/_/g, ' '))})` : ` (actual: ${h(e.payload.actual === 'favorable' ? 'went well' : 'went badly')}, ${h(String(e.payload.error_type || '').replace(/_/g, ' '))})`) : ''}</div>`).join('') + '<div class="note">The original decision and audit are never edited. Outcomes and revisions are appended as new records.</div>'));
   const el = $('#tab-report');
+  if (X && X.synthetic_demo) html.unshift('<div class="item warn demo-flag"><b>Synthetic demo data.</b> The sources and applicant are fictional; this result says nothing about any real person or business.</div>');
   el.innerHTML = html.join('');
   bindSourceLinks(el);
+  bindOutcomeForm(el, d);
+  $$('[data-act]', el).forEach((b) => b.onclick = () => { if (b.dataset.act === 'dl') download('trace'); else { showTab('trace'); $('#trace-mode button[data-mode="json"]').click(); } });
   $$('[data-jump]', el).forEach((b) => b.onclick = () => { const s = $(`#sec-${b.dataset.jump}`); if (s) { s.open = true; s.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
   el.scrollTop = 0;
+}
+
+function bindOutcomeForm(root, d) {
+  let actual = null;
+  const save = $('#oc-save', root);
+  if (!save) return;
+  $$('#oc-actual button', root).forEach((b) => b.onclick = () => { actual = b.dataset.v; $$('#oc-actual button', root).forEach((x) => x.classList.toggle('on', x === b)); save.disabled = false; });
+  save.onclick = async () => {
+    if (!actual) return;
+    save.disabled = true; save.textContent = 'Recording…';
+    const body = { actual, note: $('#oc-note', root).value };
+    if ($('#oc-pred', root) && $('#oc-pred', root).value && $('#oc-val', root).value.trim()) { body.prediction_id = $('#oc-pred', root).value; body.actual_value = $('#oc-val', root).value.trim(); }
+    try {
+      const r = await api(`/api/decisions/${d.id}/outcome`, { method: 'POST', body: JSON.stringify(body) });
+      state.lastFeedback = { decision_id: d.id, changes: r.changes };
+      await selectDecision(d.id);
+      await refreshLists();
+      const sec = $('#sec-outcome'); if (sec) { sec.open = true; sec.scrollIntoView({ block: 'start' }); }
+      toast(`Outcome recorded: ${r.comparison.label.split(':')[0]}`);
+    } catch (e) { toast(`Could not record the outcome: ${e.message}`, 'bad'); save.disabled = false; save.textContent = 'Record outcome'; }
+  };
 }
 
 function bindSourceLinks(root) {
@@ -1070,8 +1233,9 @@ $('#modal').onclick = (e) => { if (e.target.id === 'modal') $('#modal').hidden =
 const RULE_ST = { implemented: ['Implemented', 'ok'], limited: ['Limited', 'warn'], unavailable: ['Not available', 'gap'] };
 let rulesLoaded = null, lastFocus = null;
 function renderRules(m) {
-  $('#rules-nav').innerHTML = m.categories.map((c, i) => `<button data-cat="${h(c.id)}" class="${i ? '' : 'on'}">${h(c.title)}</button>`).join('');
-  $('#rules-body').innerHTML = `<div class="rp-intro"><p>${h(m.principle)}</p><div class="rp-legend">${Object.entries(m.statuses).map(([k, t]) => `<span><span class="rs ${RULE_ST[k][1]}">${RULE_ST[k][0]}</span>${h(t)}</span>`).join('')}</div></div>` +
+  const about = m.about || [];
+  $('#rules-nav').innerHTML = (about.length ? '<button data-cat="about" class="on">How it works</button>' : '') + m.categories.map((c, i) => `<button data-cat="${h(c.id)}" class="${i || about.length ? '' : 'on'}">${h(c.title)}</button>`).join('');
+  $('#rules-body').innerHTML = (about.length ? `<section class="rp-cat" id="rc-about"><h4>How it works</h4>${about.map((sct) => `<div class="rule implemented"><div class="rule-top"><b>${h(sct.title)}</b></div><ul class="about-list">${sct.items.map((t) => `<li>${h(t)}</li>`).join('')}</ul></div>`).join('')}</section>` : '') + `<div class="rp-intro"><p>${h(m.principle)}</p><div class="rp-legend">${Object.entries(m.statuses).map(([k, t]) => `<span><span class="rs ${RULE_ST[k][1]}">${RULE_ST[k][0]}</span>${h(t)}</span>`).join('')}</div></div>` +
     m.categories.map((c) => `<section class="rp-cat" id="rc-${h(c.id)}"><h4>${h(c.title)}</h4><p class="rp-sum">${h(c.summary)}</p>` +
       c.rules.map((r) => `<div class="rule ${r.status}"><div class="rule-top"><b>${h(r.name)}</b><span class="rs ${RULE_ST[r.status][1]}">${RULE_ST[r.status][0]}</span></div><dl>` +
         (r.purpose ? `<dt>Purpose</dt><dd>${h(r.purpose)}</dd>` : '') +
@@ -1116,6 +1280,7 @@ $('#disclaimer').addEventListener('click', (e) => { if (e.target.id === 'disclai
 
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (!$('#disclaimer').hidden || !$('#rules').hidden)) { closeDisclaimer(); closeRules(); return; } if (e.key === 'Escape') { $('#modal').hidden = true; $('#menu').hidden = true; closeSide(); if ($('#graph-wrap').classList.contains('full')) $('#g-expand').click(); } });
 $('#new-chat').onclick = newChat;
+$('#demo-btn').onclick = () => { if (state.busy || tour) { toast('Wait for the current analysis to finish.'); return; } startTour(); };
 let eraseArmed = 0;
 $('#erase').onclick = async () => {
   if (state.busy) return;
@@ -1171,4 +1336,230 @@ async function initScenes() {
     renderThread();
   }
 })();
+// ---------- guided demo ----------
+// The demo is a real run: the question is typed into the composer, the server analyses the synthetic case,
+// and the walkthrough then explains the actual audit result using its own figures. Skip ends it at any point.
+var tour = null; // var: read by updateAttract during start-up, before this line runs
+function updateAttract() {
+  const on = !tour && !state.busy && !state.running && !state.decisions.length;
+  $('#demo-btn').classList.toggle('attract', on);
+  const de = $('#demo-empty'); if (de) de.classList.toggle('attract', on);
+  let c = $('#demo-callout');
+  if (!on) { if (c) c.remove(); return; }
+  if (!c) {
+    c = document.createElement('div'); c.id = 'demo-callout'; c.className = 'demo-callout';
+    c.innerHTML = '<b>New here?</b> Watch QRS analyse and audit a loan case. <span class="muted">Synthetic data, about 30 s.</span>';
+    c.onclick = () => $('#demo-btn').click();
+    document.body.appendChild(c);
+  }
+  placeCallout();
+}
+function placeCallout() {
+  const c = $('#demo-callout'), b = $('#demo-btn'); if (!c || !b) return;
+  const r = b.getBoundingClientRect();
+  if (!r.width) { c.hidden = true; return; }
+  c.hidden = false;
+  const w = Math.min(260, innerWidth - 16);
+  c.style.width = `${w}px`; c.style.top = `${r.bottom + 10}px`;
+  const left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+  c.style.left = `${left}px`; c.style.setProperty('--arrow', `${r.left + r.width / 2 - left}px`);
+}
+addEventListener('resize', placeCallout);
+
+const money = (v) => (typeof v === 'number' ? `$${Math.round(v).toLocaleString('en-US')}` : '');
+const srcShort = (x) => String((Array.isArray(x) ? x[0] : x) || '').replace(/^DEMO_/, '').replace(/\.txt\b/, '').replace(/_/g, ' ');
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+// every caption is built from the decision on screen; nothing here is a stored answer
+const TOUR_STEPS = [
+  { tab: 'report', sel: '.insp-head', t: 'Verdict', p: (c) => { const e = c.decision.confidence && c.decision.confidence.evidence || {}; return `${c.decision.verdict}${e.estimable ? `, evidence score ${e.score}/100 (${e.level})` : ''}. The verdict comes from the audit's own checks, not from the model.`; } },
+  { tab: 'report', sel: '#sec-effect', t: 'What the audit changed', p: (c) => { const e = c.explain && c.explain.audit_effect; if (!e) return 'How the audit affected the recommendation.'; const k = e.checked || {}; return `${e.headline} Checked: ${k.facts_verified}/${k.facts} figures found in their sources, ${k.calculations_reproduced}/${k.calculations} calculations reproduced, ${k.claims_supported}/${k.claims} claims supported.`; } },
+  { tab: 'report', sel: '#sec-conflicts', t: 'Conflicting evidence', p: (c) => { const v = (c.explain && c.explain.conflicts || []).find((x) => x.status === 'confirmed'); if (!v) return 'No conflict between sources was confirmed in this run.'; return `${srcShort(v.sources && v.sources[0]).replace(/^./, (c) => c.toUpperCase())} vs ${srcShort(v.sources && v.sources[1])}: a gap of ${money(v.difference)}${typeof v.difference_pct === 'number' ? ` (${Math.round(v.difference_pct)}%)` : ''}, confirmed by recomputing it. Neither figure is chosen until it is explained.`; } },
+  { tab: 'report', sel: '#sec-evidence', t: 'Evidence and sources', p: (c) => { const it = c.explain && c.explain.evidence_items || []; const by = {}; it.forEach((e) => { by[e.evidence_type] = (by[e.evidence_type] || 0) + 1; }); return `${plural(it.length, 'evidence item')} (${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(', ')}). Each one links to its file, date, line and quoted text.`; } },
+  { tab: 'report', sel: '#sec-missing', t: 'Missing information', p: (c) => { const m = c.explain && c.explain.missing_information || []; const hi = m.filter((x) => x.materiality === 'high'); return `${plural(m.length, 'gap')}, ${hi.length} of high materiality${hi[0] ? `, e.g. "${hi[0].text}"` : ''}. Each high gap costs evidence points and rules out an automatic decision.`; } },
+  { tab: 'report', sel: '#sec-confidence', t: 'Confidence assessment', p: (c) => { const e = c.decision.confidence && c.decision.confidence.evidence || {}; const pen = (e.penalties || []).reduce((a, x) => a + x.points, 0); return `${e.estimable ? `Score ${e.score}/100: base ${e.base}, ${pen} points of penalties for the findings above.` : 'No score could be estimated.'} A fixed rule, not a probability; the model's own confidence is never used.`; } },
+  { tab: 'graph', sel: '#graph-wrap', t: 'Evidence graph', p: () => 'How sources, facts, calculations and claims connect to the conclusion. Drag to rotate; click a node to see its source.' },
+  { tab: 'trace', sel: '#tab-trace', t: 'Audit record', p: () => 'The complete machine-readable trace (valid JSON): inputs, every check, evidence, conflicts, gaps and limitations.', json: true },
+  { tab: 'report', sel: '#sec-outcome', t: 'Actual outcome', p: () => 'Later, record what really happened. QRS labels the error (false positive, false negative, unsupported…) and updates its track record. The model is not retrained.' },
+];
+const STAGE_TEXT = {
+  sources: (m) => { const x = m.ctx; return x ? `${plural(x.readable, 'source')} read, ${x.checks_passed} integrity check${x.checks_passed === 1 ? '' : 's'} passed. Next: the model drafts its analysis.` : 'Reading the attached sources and running integrity checks.'; },
+  analysis: () => 'The model reads the documents and drafts a structured analysis: facts with citations, calculations as formulas, claims and gaps. None of it is trusted yet. This is the slow part (about 20–30 s).',
+  audit: (m) => { const a = m.audit; return a ? `${a.tracing.verified}/${a.tracing.total} figures found in their sources, ${a.calcs.reproduced}/${a.calcs.total} calculations reproduced, ${plural(a.contradictions.found, 'conflict')}, ${plural(a.missing.total, 'gap')} (${a.missing.high} high).` : 'Deterministic code re-traces every figure to its source line and recomputes every formula (JavaScript, Python and Rust).'; },
+  verdict: (m) => m.conf ? `Evidence score ${m.conf.score}/100 (${m.conf.level}). Opening the audit report…` : 'Recording the decision and opening the audit report…',
+};
+const STAGE_TITLE = { sources: 'Reading the sources', analysis: 'QRS model is analysing', audit: 'Independent audit', verdict: 'Verdict reached' };
+const narrow = () => matchMedia('(max-width: 900px)').matches;
+
+function tourBar() {
+  let b = $('#tour');
+  if (!b) {
+    b = document.createElement('div'); b.id = 'tour'; b.className = 'tour'; b.setAttribute('role', 'status'); b.setAttribute('aria-live', 'polite');
+    b.innerHTML = '<div class="tour-k"><span id="tour-k"></span><span class="tour-dots" id="tour-dots"></span></div><h4 id="tour-t"></h4><p id="tour-p"></p><div class="tour-act" id="tour-act"></div><div class="tour-prog"><i id="tour-prog"></i></div>';
+    b.onmouseenter = () => { if (tour) tour.paused = true; };
+    b.onmouseleave = () => { if (tour) tour.paused = false; };
+    document.body.appendChild(b);
+  }
+  return b;
+}
+// buttons: [[label, fn, primary]]
+function tourSay(k, t, p, { step = -1, buttons = [['Skip', () => tour && tour.skip()]] } = {}) {
+  tourBar();
+  $('#tour-k').textContent = k; $('#tour-t').textContent = t; $('#tour-p').textContent = p;
+  $('#tour-dots').innerHTML = step >= 0 ? TOUR_STEPS.map((_, i) => `<i class="${i < step ? 'done' : i === step ? 'on' : ''}"></i>`).join('') : '';
+  const act = $('#tour-act'); act.innerHTML = '';
+  buttons.forEach(([label, fn, primary]) => { const b = document.createElement('button'); b.className = `btn sm${primary ? ' primary' : ''}`; b.textContent = label; b.onclick = fn; act.appendChild(b); });
+  tourProg(null);
+}
+function tourProg(f) { const i = $('#tour-prog'); if (i) { i.parentNode.hidden = f === null; i.style.width = `${Math.round((f || 0) * 100)}%`; } }
+function tourFocus(el) {
+  $$('.tour-focus').forEach((x) => x.classList.remove('tour-focus'));
+  if (el) el.classList.add('tour-focus');
+}
+function endTour() {
+  tourFocus(null);
+  const b = $('#tour'); if (b) b.remove();
+  const inp = $('#input'); inp.readOnly = false; inp.classList.remove('typing');
+  state.onStage = null;
+  tour = null; updateAttract();
+}
+document.addEventListener('keydown', (e) => {
+  if (!tour || e.target.closest('input, textarea, select')) return;
+  if (e.key === 'Escape') tour.skip();
+  else if (e.key === 'ArrowRight' && tour.go) tour.go(1);
+  else if (e.key === 'ArrowLeft' && tour.go) tour.go(-1);
+});
+
+function newTour() {
+  const T = tour = { phase: 'start', skipped: false, paused: false, wake: null, go: null };
+  // pausable wait: hovering the card stops the clock; progress shows the time left on this step
+  T.wait = (ms, prog) => new Promise((r) => {
+    let left = ms, last = performance.now();
+    T.wake = () => { T.wake = null; r(); };
+    const tick = (now) => {
+      if (!T.wake) return;
+      if (!T.paused) left -= now - last;
+      last = now;
+      if (prog) tourProg(1 - Math.max(0, left) / ms);
+      if (left <= 0) { T.wake = null; r(); } else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  T.skip = () => {
+    T.skipped = true; tourFocus(null); if (T.wake) T.wake();
+    if (T.phase === 'running') { const b = $('#tour'); if (b) b.remove(); state.onStage = null; toast('Walkthrough skipped. The analysis is still running; the result opens as soon as it is ready.'); }
+    if (T.phase === 'start') endTour();
+  };
+  return T;
+}
+
+async function startTour() {
+  const T = newTour();
+  updateAttract();
+  const prev = state.decisions.find((d) => d.synthetic_demo);
+  if (prev) {
+    // a demo result already exists: replay its walkthrough instantly, or run the case live again
+    tourSay('Demo', 'You have already run the demo', `Decision D${prev.seq} (${prev.verdict}) is from the synthetic loan case. Replay the walkthrough on it instantly, or run the whole case live again (about 30 s).`, { buttons: [['Run live again', () => { T.choice = 'live'; T.wake && T.wake(); }], ['Replay walkthrough', () => { T.choice = 'replay'; T.wake && T.wake(); }, true], ['Skip', () => T.skip()]] });
+    await T.wait(600000);
+    if (T.skipped || tour !== T) return;
+    if (T.choice !== 'live') {
+      await openDecision(prev.id);
+      if (!(await decisionShown(prev.id))) { endTour(); return; }
+      return walkThrough(T);
+    }
+  }
+  return liveRun(T);
+}
+async function decisionShown(id) {
+  for (let i = 0; i < 60; i++) { if (state.current && state.current.decision && state.current.decision.id === id && $('#sec-effect')) return true; await sleep(100); }
+  return false;
+}
+
+async function liveRun(T) {
+  T.phase = 'typing';
+  if (narrow()) setView('chat');
+  if (state.chatId) newChat();
+  tourSay('Demo · step 1 of 3', 'Writing the question', 'Four synthetic documents are attached: bank statement summary, tax return, bank note and credit report.');
+  // 1. type the real demo question into the composer (3 s)
+  const inp = $('#input');
+  const q = await api('/api/demo').catch(() => null);
+  const text = (q && q.text) || '';
+  inp.readOnly = true; inp.classList.add('typing'); inp.value = '';
+  const t0 = performance.now();
+  while (!T.skipped && text && inp.value.length < text.length) {
+    const f = Math.min(1, (performance.now() - t0) / 3000);
+    inp.value = text.slice(0, Math.ceil(text.length * f)); autosize(); inp.scrollTop = inp.scrollHeight; tourProg(f);
+    await new Promise((r) => requestAnimationFrame(r));
+  }
+  if (!T.skipped) { $('#send').classList.add('pressed'); await T.wait(350); $('#send').classList.remove('pressed'); }
+  inp.value = ''; inp.readOnly = false; inp.classList.remove('typing'); autosize();
+  // 2. the real analysis, narrated from the stages the server reports
+  T.phase = 'running';
+  const done = new Promise((r) => { state.onRunEnd = (run, msg) => r(msg); });
+  const t1 = Date.now(); let lastSig = '';
+  if (!T.skipped) {
+    tourSay('Demo · step 2 of 3 · live run', 'Starting the analysis', 'Sending the question and documents to the server.', { buttons: [['Skip walkthrough', () => T.skip()]] });
+    state.onStage = (m) => {
+      const st = m.stage || 'sources', f = STAGE_TEXT[st];
+      if (!f || !$('#tour')) return;
+      const sig = st + JSON.stringify([m.ctx && m.ctx.readable, m.audit && m.audit.verdict, m.conf && m.conf.score]);
+      if (sig === lastSig) return; lastSig = sig;
+      $('#tour-t').textContent = st === 'verdict' && m.audit ? `Verdict: ${m.audit.verdict}` : STAGE_TITLE[st];
+      $('#tour-p').textContent = f(m);
+      $('#tour-k').textContent = `Demo · step 2 of 3 · live run · ${Math.round((Date.now() - t1) / 1000)} s`;
+    };
+    const clock = setInterval(() => { const k = $('#tour-k'); if (T.phase !== 'running' || !k) { clearInterval(clock); return; } k.textContent = k.textContent.replace(/\d+ s$/, `${Math.round((Date.now() - t1) / 1000)} s`); }, 1000);
+  }
+  startRun({ demo: true, text: '' });
+  const msg = await done;
+  state.onStage = null;
+  const dec = msg && msg.meta && msg.meta.decision;
+  if (!dec) { endTour(); if (!T.skipped) toast('The demo run did not finish. Use Retry in the chat to run it again.', 'bad'); return; }
+  if (!(await decisionShown(dec.id))) { endTour(); return; }
+  if (T.skipped) { finishTour(T); return; }
+  return walkThrough(T);
+}
+
+// 3. walk through the result on screen; Back / Next / arrow keys move, hovering the card pauses
+async function walkThrough(T) {
+  T.phase = 'tour';
+  if (narrow()) setView('decision');
+  const steps = TOUR_STEPS.map((st, i) => ({ ...st, i })).filter((st) => $(st.sel));
+  const opened = [];
+  let i = 0;
+  T.go = (d) => { const n = i + d; if (n < 0 || n >= steps.length) { if (n >= steps.length && T.wake) T.wake(); return; } T.jump = n; if (T.wake) T.wake(); };
+  while (i < steps.length && !T.skipped && tour === T) {
+    const st = steps[i], el = $(st.sel), cur = state.current;
+    showTab(st.tab);
+    $(`#trace-mode button[data-mode="${st.json ? 'json' : 'read'}"]`).click();
+    if (el.tagName === 'DETAILS' && !el.open) { el.open = true; opened.push(el); }
+    if (st.tab === 'report') { if (st.sel === '.insp-head') $('#tab-report').scrollTo({ top: 0, behavior: 'smooth' }); else el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    tourFocus(el);
+    let text; try { text = st.p(cur); } catch { text = ''; }
+    tourSay(`Demo · step 3 of 3 · ${i + 1}/${steps.length}`, st.t, text, { step: st.i, buttons: [...(i ? [['Back', () => T.go(-1)]] : []), ['Skip', () => T.skip()], [i === steps.length - 1 ? 'Finish' : 'Next', () => T.go(1), true]] });
+    T.jump = null;
+    await T.wait(Math.max(4500, Math.min(8000, text.length * 45)), true);
+    i = T.jump !== null && T.jump !== undefined ? T.jump : i + 1;
+  }
+  opened.forEach((d) => { d.open = false; });
+  $('#trace-mode button[data-mode="read"]').click();
+  finishTour(T);
+}
+async function finishTour(T) {
+  if (tour !== T) return;
+  T.go = null;
+  showTab('report');
+  if (narrow()) setView('decision');
+  const tb = $('#tab-report'); if (tb) tb.scrollTop = 0;
+  tourFocus(null);
+  if (T.skipped) { endTour(); toast('Demo result opened.'); return; }
+  T.phase = 'done';
+  const id = state.current && state.current.decision && state.current.decision.id;
+  tourSay('Demo complete', 'That is the whole audit trail', 'Explore any section, ask a follow-up question in the chat, or upload your own documents.', { buttons: [['Replay walkthrough', () => { T.choice = 'replay'; T.wake && T.wake(); }], ['Done', () => T.wake && T.wake(), true]] });
+  T.choice = null;
+  await T.wait(12000, true);
+  if (tour !== T) return;
+  if (T.choice === 'replay' && id && (await decisionShown(id))) { T.skipped = false; return walkThrough(T); }
+  endTour();
+}
+
 })();

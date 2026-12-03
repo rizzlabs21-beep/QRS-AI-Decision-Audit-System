@@ -93,6 +93,7 @@ function parseWorkbook(buf) {
     const rows = [];
     const formulas = {};
     let missingCached = 0;
+    const errorCells = [];
     for (let r = 0; r <= range.e.r; r++) {
       const row = [];
       for (let c = 0; c <= range.e.c; c++) {
@@ -103,12 +104,15 @@ function parseWorkbook(buf) {
           formulas[addr] = cell.f;
           if (cell.v === undefined) missingCached++;
         }
+        // an error such as #DIV/0! is stored as a numeric error code: it is not a figure and must not be read as one
+        if (cell.t === 'e') { errorCells.push(`${addr} ${cell.w || '#ERROR'}`); row.push(''); continue; }
         let v = cell.v;
         if (v instanceof Date) v = v.toISOString().slice(0, 10);
         row.push(v === undefined ? '' : v);
       }
       rows.push(row);
     }
+    if (errorCells.length) issues.push(`Sheet "${name}": ${errorCells.length} cell(s) hold spreadsheet errors and were read as empty (${errorCells.slice(0, 5).join(', ')}${errorCells.length > 5 ? '…' : ''}).`);
     if (missingCached) issues.push(`Sheet "${name}": ${missingCached} formula cell(s) have no saved value; those cells read as empty.`);
     sheets.push(sheetFromRows(name, rows, formulas));
   }
@@ -205,13 +209,21 @@ function parseText(buf) {
   return { status: 'ok', issues: [], pages: [{ n: 1, lines }] };
 }
 
+// Independent Python validation of the original table file (see finproc.py); stored with the extract.
+async function withValidation(result, filePath, originalName) {
+  if (result.status === 'failed') return result;
+  const v = await require('./verify').python(filePath, originalName);
+  if (v) result.validation = v;
+  return result;
+}
+
 async function parseFile(filePath, originalName) {
   const ext = path.extname(originalName).toLowerCase();
   const buf = fs.readFileSync(filePath);
   if (!buf.length) return { kind: 'unknown', status: 'failed', issues: ['The file is empty.'] };
   try {
-    if (ext === '.csv' || ext === '.tsv') return { kind: 'table', ...parseCSV(buf) };
-    if (['.xlsx', '.xlsm', '.xls', '.ods'].includes(ext)) return { kind: 'table', ...parseWorkbook(buf) };
+    if (ext === '.csv' || ext === '.tsv') return withValidation({ kind: 'table', ...parseCSV(buf) }, filePath, originalName);
+    if (['.xlsx', '.xlsm', '.xls', '.ods'].includes(ext)) return withValidation({ kind: 'table', ...parseWorkbook(buf) }, filePath, originalName);
     if (ext === '.pdf') {
       const r = await parsePDF(buf);
       if (r.needsOCR) return { kind: 'document', ...ocrResult(await runOCR(filePath, 'pdf'), 'The PDF') };
@@ -226,4 +238,14 @@ async function parseFile(filePath, originalName) {
   }
 }
 
-module.exports = { parseFile, parseNumber, numbersInText, colLetter, colIndex, OCR_LOW };
+// Counts written as words ("two large deposits"). Only standalone words: "one-time" is not a number.
+const NUM_WORDS = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100, dozen: 12 };
+function wordNumbers(text) {
+  const out = [];
+  const re = /\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|dozen)\b(?!-)/gi;
+  let m;
+  while ((m = re.exec(String(text || '')))) { if (String(text)[m.index - 1] === '-') continue; out.push({ raw: m[0], value: NUM_WORDS[m[1].toLowerCase()], index: m.index, word: true }); }
+  return out;
+}
+
+module.exports = { parseFile, parseNumber, numbersInText, wordNumbers, colLetter, colIndex, OCR_LOW };

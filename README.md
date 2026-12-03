@@ -2,7 +2,7 @@
 
 QRS is a self-auditing financial decision engine. You ask a financial question in chat and attach your documents: statements, spreadsheets, reports or scanned pages. A single AI model writes a structured analysis. Deterministic code then audits that analysis independently. It re-reads every cited source, recomputes every calculation and applies fixed accounting rules. You get a verdict, an evidence score and an interactive evidence graph, plus a full machine-readable trace.
 
-The audit never asks the model to check itself. Every audit result comes from code that you can read in [`server/`](server).
+The audit never asks the model to check itself. Every audit result comes from code that you can read in [`server/`](server). Two independent components re-check that code: a **Python** validator for spreadsheet and CSV values, and a **Rust** verifier that recomputes everything with exact decimal arithmetic.
 
 > **Disclaimer:** QRS provides AI-generated financial analysis for informational and educational purposes only. It is not personalized financial, investment, tax or legal advice.
 
@@ -26,9 +26,25 @@ The audit never asks the model to check itself. Every audit result comes from co
 
 ---
 
+## Quick demo (for judges)
+
+1. Open the app. No sign-in or upload is needed.
+2. Click **Load demo case** (header, or the button in an empty chat). A guided walkthrough starts: the question types itself into the composer (3 s), the live analysis is narrated stage by stage with the real counts, and then each part of the result is highlighted with captions built from that result. **Skip** (or Esc) ends it at any time; **Back / Next** (or the arrow keys) move between steps; hovering the card pauses it. If a demo result already exists, you can replay the walkthrough instantly instead of running again.
+   Without the walkthrough: It attaches four **synthetic** documents from [`samples/demo/`](samples/demo) and asks whether the fictional applicant should get a small-business loan.
+3. After about 20–30 seconds the audit report opens. Look at:
+   - **What the audit changed**: the analysis recommendation, the final status after the audit, and the findings behind it.
+   - **Conflicting evidence**: $18,000 × 12 = $216,000 from bank statements vs $120,000 on the tax return, confirmed by recomputation, with how it was handled.
+   - **Evidence and sources**: each item's type (observed / extracted / user-entered / inferred), source file, document date, line and excerpt.
+   - **Missing information** with its effect on the score and verdict; **Confidence assessment** with how the score is produced; **Policy constraints and limitations**; **Error attribution and unresolved questions**.
+4. **View JSON** or **Download audit record** exports the full decision trace as JSON.
+5. Under **Actual outcome**, record what happened (went well / went badly). The comparison, error label (correct, false positive, false negative, unsupported conclusion, deferred) and **What updated** appear immediately; the sidebar track record changes.
+6. **How it works** (header) explains the architecture, model, storage and limitations.
+
+Everything produced from the demo is labelled *synthetic demo data*.
+
 ## Features
 
-**Input: chat and file upload only**
+**Input: chat, file upload, and the outcome form**
 - File types:
   - PDF, including scanned PDFs read with OCR
   - images (PNG, JPG, TIFF, WebP, BMP), read with OCR
@@ -42,7 +58,11 @@ The audit never asks the model to check itself. Every audit result comes from co
   - accounting identities
   - margins
   - running balances
+  - cash-flow reconciliation (operating + investing + financing = net change; opening + change = closing; closing cash = balance-sheet cash)
   - duplicate records, missing values and extreme values
+  - spreadsheet error values, invalid numbers, numbers stored as text, stale formula results, sums that count a subtotal twice (Python)
+  - transaction lists summed by category and tied to the matching statement lines (Python)
+  - errors carried into later lines (e.g. net income built on an overstated operating income) are reported with their root cause, not counted twice
 
 **Independent audit**
 - Checks every extracted figure against the cited spreadsheet cell, PDF page or message text. A figure can be verified, verified from OCR, mismatched or untraceable.
@@ -58,7 +78,14 @@ The audit never asks the model to check itself. Every audit result comes from co
   - missing information
   - assumptions, both stated by the model and added by the audit
   - duplicates
+- Accepts a stated result only within one unit of its own last digit (no percentage allowance), and compares sources and rule equalities within the rounding of the figures compared.
 - Gives one of four verdicts: **Supported**, **Partially Supported**, **Contradicted** or **Insufficient Evidence**.
+
+**Independent cross-check (Rust)**
+- Re-evaluates every formula from the source values with exact decimals and re-decides its status.
+- Confirms that every reference resolves, that the summary counts match the lists, that each finding has exactly one category, and that the verdict follows from the findings.
+- A disagreement becomes a finding and blocks a Supported verdict. A recommendation that rests on forward-looking items or high-impact assumptions is never Supported.
+- If a component is not installed, the audit says it did not run; it never reports a check that did not happen.
 
 **Scoring kept separate**
 - **Evidence support score** (0–100) is computed from:
@@ -106,6 +133,8 @@ Analyses run as background jobs. The browser polls `/api/jobs/:id`, and if the p
 | Storage | SQLite via the built-in `node:sqlite` module |
 | Document parsing | SheetJS `xlsx`, `pdfjs-dist`, `mammoth` (Word), `papaparse` (CSV) |
 | OCR | Python 3 script calling Tesseract and Poppler `pdftoppm` |
+| Value validation | Python 3 (`decimal`, `csv`, `openpyxl`) in `server/finproc.py` |
+| Exact cross-check | Rust (`verifier/`, binary `qrs-verify`, only dependency `serde_json`) |
 | AI model | Any OpenAI-compatible `/chat/completions` endpoint with JSON output |
 | Front end | Plain HTML/CSS/JavaScript (ES modules), three.js, Cytoscape.js, marked, DOMPurify |
 | Tests | Plain Node.js scripts (`assert`) |
@@ -124,6 +153,8 @@ The front end has no build step. The vendor libraries are served straight from `
 │   ├── llm.js          The single AI model client (OpenAI-compatible)
 │   ├── parsers.js      File parsing (xlsx, PDF, CSV, Word, text, images) and OCR hand-off
 │   ├── ocr.py          Tesseract + pdftoppm OCR with per-line confidence
+│   ├── finproc.py      Python value validation and normalisation for spreadsheets and CSV
+│   ├── verify.js       Bridge to the Python validator and the Rust verifier
 │   ├── sources.js      Upload integrity checks
 │   ├── statements.js   Layout-independent financial statement rules
 │   ├── expr.js         Safe formula evaluator used for recomputation
@@ -139,12 +170,23 @@ The front end has no build step. The vendor libraries are served straight from `
 │   ├── app.js          Front-end logic
 │   ├── scene3d.js      three.js stage scenes and 3D evidence graph
 │   └── styles.css      Styles
+├── verifier/            Rust crate qrs-verifier (binary qrs-verify)
+│   └── src/
+│       ├── decimal.rs  Exact decimal arithmetic (i128, 18 decimals, checked, half-even)
+│       ├── expr.rs     Independent formula evaluator
+│       ├── audit.rs    Report re-check: calculations, references, counts, categories, verdict
+│       ├── statements.rs  Totals, balance-sheet and cash-flow reconciliation, margins
+│       ├── json.rs, lib.rs, main.rs
 ├── samples/
 │   ├── make.js         Generates the fictional sample documents
 │   └── files/          Generated sample documents (with deliberate defects)
 ├── test/
 │   ├── audit.test.js   Deterministic audit and confidence tests (no AI model needed)
-│   └── demo.js         End-to-end run against a live server and model
+│   ├── verify.test.js  Accuracy fixes and Python/Rust integration tests
+│   ├── test_finproc.py Python validator tests, including Python-vs-Rust comparisons
+│   ├── demo.js         End-to-end run against a live server and model
+│   └── fixtures/       Generated test workbooks with planted defects (make.js)
+├── requirements.txt    Python dependencies (openpyxl)
 ├── .env.example        Configuration template (placeholders only)
 ├── package.json
 └── package-lock.json
@@ -169,7 +211,11 @@ When the server first runs it creates `data/`, which holds the SQLite database a
   # macOS (Homebrew)
   brew install python tesseract poppler
   ```
+- **Python 3.10+ with `openpyxl`** for spreadsheet value validation (CSV files work with the standard library alone).
+- **Rust 1.75+ (cargo)** to build the exact-decimal verifier.
 - An OpenAI-compatible chat completions endpoint and API key.
+
+Python and Rust are optional at runtime: without them the main audit still runs, and each report states which independent check did not run.
 
 ---
 
@@ -179,7 +225,16 @@ When the server first runs it creates `data/`, which holds the SQLite database a
 git clone https://github.com/rizzlabs21-beep/QRS-AI-Decision-Audit-System.git
 cd QRS-AI-Decision-Audit-System
 npm install
+
+# Python validator (uses .venv/bin/python automatically when present)
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# Rust verifier (the server runs verifier/target/release/qrs-verify)
+cargo build --release --manifest-path verifier/Cargo.toml
 ```
+
+Optional overrides: `QRS_PYTHON` (Python interpreter) and `QRS_VERIFIER` (path to the `qrs-verify` binary).
 
 ---
 
@@ -194,6 +249,8 @@ The server reads its settings from environment variables. You never enter API ke
 | `LLM_MODEL` | yes for most providers | `free` | Model name. It must support `response_format: {"type":"json_object"}`. |
 | `PORT` | no | `3000` | HTTP port. |
 | `DATA_DIR` | no | `./data` | Where the database and uploads are stored. |
+| `LLM_ATTEMPT_TIMEOUT_MS` | no | `150000` | Time limit for one model request, including reading the whole response. |
+| `LLM_TOTAL_TIMEOUT_MS` | no | `240000` | Time limit for the model step including one retry. Each run ends after this plus 45 s at most, with a stored error and a Retry button. |
 
 Copy the template and fill in your own values:
 
@@ -232,6 +289,27 @@ They cover:
 - conflicts between sources
 - OCR-confidence handling
 - the evidence score, reliability statistics and calibration
+
+**Accuracy and integration tests** (need the Rust verifier built and the Python requirements installed):
+
+```bash
+node test/verify.test.js                                   # JS ↔ Python ↔ Rust integration
+node test/workflow.test.js                                 # demo case, conflicts, audit effect, outcomes, model time limits
+.venv/bin/python -m unittest discover -s test -p "test_*.py" -v   # Python validator, Python vs Rust
+cargo test --manifest-path verifier/Cargo.toml             # Rust unit tests
+```
+
+They cover the stated-precision rule (shared by JavaScript and Rust), incorrect totals, missing and invalid values, spreadsheet error cells, stale formula results, contradictory sources, balance-sheet and cash-flow reconciliation, errors carried into later lines, transaction detail, report consistency, verdict safeguards, edge cases (division by zero, very large and very small values) and the behaviour when Python or Rust is missing. The Python tests also compare Python and Rust results on 300 randomly generated sums and margins.
+
+**Lint:**
+
+```bash
+cargo clippy --all-targets --manifest-path verifier/Cargo.toml -- -D warnings
+cargo fmt --check --manifest-path verifier/Cargo.toml
+.venv/bin/pip install ruff && .venv/bin/ruff check server/finproc.py test/test_finproc.py
+```
+
+To regenerate the test workbooks: `node test/fixtures/make.js`.
 
 **End-to-end demonstration.** This needs a running server with a configured model. It creates a fresh workspace, uploads the sample files, asks several questions and prints what the application produced:
 
@@ -281,7 +359,10 @@ All workspace routes need an `x-workspace` header.
 | `GET /api/files/:id/preview` · `DELETE /api/files/:id` | Preview the parsed content · remove a file |
 | `GET /api/chats` | List chats with their decisions |
 | `GET /api/messages?chat=<id>` | Get the messages of one chat |
-| `POST /api/chat` | `{ text, file_ids?, chat_id? }` → `{ job, chat_id }` |
+| `POST /api/chat` | `{ text, file_ids?, chat_id?, retry_of? }` → `{ job, chat_id, deadline_ms }` (`retry_of` re-runs an earlier question) |
+| `POST /api/demo` | Adds the synthetic demo documents and starts the demo analysis in a new chat |
+| `POST /api/decisions/:id/outcome` | `{ actual: "favorable"|"unfavorable", note?, prediction_id?, actual_value? }` → comparison, error label, what updated |
+| `GET /api/track-record` | Decision outcome statistics (correct, false positive/negative, unsupported, deferred) |
 | `GET /api/jobs/:id` · `GET /api/jobs/active` | Poll a job · find the workspace's running job |
 | `GET /api/decisions` · `GET /api/decisions/:id` | List decisions · get one decision |
 | `DELETE /api/decisions/:id` | Delete one decision (`409` while an analysis is running) |
@@ -303,10 +384,13 @@ All workspace routes need an `x-workspace` header.
 
 ## Limitations
 
-These are stated honestly, and the in-app **Audit rules** panel lists them too:
+These are stated honestly, and the in-app **How it works** panel lists them too:
 
 - Calculations the model did not write down as a formula cannot be recomputed.
 - The meaning of non-numeric statements is checked only to a limited extent.
-- Actual outcomes are not fetched automatically. You report them in chat or upload them.
+- Actual outcomes are not fetched automatically. You enter them in the outcome form, in chat, or upload them.
+- The audit can confirm that two sources conflict; it cannot decide which one is right, so conflicts stay unresolved until better evidence is supplied.
+- A deferred decision (manual review) is recorded in the track record but not scored as right or wrong. Decision outcomes adjust future confidence only after 3 scored decisions in a category.
+- The model's recommendation stance (approve / decline / defer) is labelled by the model; decisions made before that field existed are read from the conclusion wording.
 - The model is never retrained. Outcomes adjust only the confidence calibration.
 - OCR lines recognised below 70% confidence are flagged, and the file is marked as only partly read. Figures read by OCR are verified with a lower strength than figures from text or spreadsheet cells.

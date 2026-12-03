@@ -3,7 +3,7 @@
 // recomputing arithmetic, evaluating rules, and comparing values.
 const { safeEval, refsOf } = require('./expr');
 const { resolveTable, resolveDocument, fmt, normalise } = require('./sources');
-const { parseNumber, numbersInText } = require('./parsers');
+const { parseNumber, numbersInText, wordNumbers } = require('./parsers');
 const ST = require('./statements');
 
 // "stated 2,830, recomputed 2,930: understated by 100 (3.4%)"
@@ -32,8 +32,30 @@ function decimals(n) {
   const i = s.indexOf('.');
   return i < 0 ? 0 : s.length - i - 1;
 }
+// The largest difference rounding alone can explain for a figure as it was written: half a unit of
+// its last decimal (14.24 → 0.005); a whole number counts trailing zeros as rounding but keeps at
+// least four significant digits (812,000 → 50; 3,830,000 → 500; 2,830 → 0.5). The Rust verifier
+// applies the same rule with exact decimals (verifier/src/decimal.rs, rounding_tolerance).
+function precisionTol(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return 0;
+  const [mant, ex] = Math.abs(n).toString().split(/e/i);
+  const [ip, fp = ''] = mant.split('.');
+  let digits = (ip + fp).replace(/^0+/, ''), scale = fp.length - Number(ex || 0);
+  while (scale > 0 && digits.endsWith('0')) { digits = digits.slice(0, -1); scale--; }
+  if (scale > 0) return 0.5 * 10 ** -scale;
+  const full = digits + '0'.repeat(-scale);
+  const tz = full.length - full.replace(/0+$/, '').length;
+  return 0.5 * 10 ** Math.min(tz, Math.max(0, full.length - 4));
+}
+// A stated result matches when it is within one unit of its own last digit (plus binary floating-point
+// noise): half a unit is ordinary rounding, up to one unit is a rounding slip that is noted. There is no
+// percentage allowance: 6,405,000 against an exact 6,410,000 is an error, not "close enough".
 function tolFor(claimed, recomputed) {
-  return Math.max(0.5 * 10 ** -decimals(claimed) + 1e-9, Math.abs(recomputed) * 0.001);
+  return 2 * precisionTol(claimed) + 1e-9 * Math.max(1, Math.abs(recomputed));
+}
+function roundingSlip(claimed, recomputed) {
+  const d = Math.abs(claimed - recomputed);
+  return d > precisionTol(claimed) + 1e-9 * Math.max(1, Math.abs(recomputed)) && d <= tolFor(claimed, recomputed);
 }
 function approxEq(a, b, tol) { return Math.abs(a - b) <= tol; }
 
@@ -42,12 +64,12 @@ function asArray(x) { return Array.isArray(x) ? x : []; }
 function userTextIncludesNumber(userTexts, value, quote) {
   const all = userTexts.join('\n');
   if (quote && normalise(all).includes(normalise(quote)) && normalise(quote).length >= 3) {
-    const nums = numbersInText(quote).map((n) => n.value);
+    const nums = [...numbersInText(quote), ...wordNumbers(quote)].map((n) => n.value);
     if (value === undefined || value === null || nums.some((n) => Math.abs(n - value) < 1e-9)) return { ok: true, how: 'quote' };
   }
   if (value === undefined || value === null) return { ok: false };
   for (const t of userTexts) {
-    const nums = numbersInText(t).map((n) => n.value);
+    const nums = [...numbersInText(t), ...wordNumbers(t)].map((n) => n.value);
     // also allow "1.2 million" style scales in user text
     const scaled = [];
     const re = /(\d[\d,]*(?:\.\d+)?)\s*(k|thousand|m|mm|million|bn|b|billion)\b/gi;
@@ -278,7 +300,7 @@ function auditCalculations(analysis, factAudit) {
       const unresolved = refs.filter((r) => pending.has(r) && r !== id);
       if (unresolved.length) continue;
       pending.delete(id);
-      const r = { id, description: c.description, expression: c.expression, unit: c.unit, claimed: typeof c.claimed_result === 'number' ? c.claimed_result : parseNumber(c.claimed_result), inputs: [] };
+      const r = { id, description: c.description, expression: c.expression, unit: c.unit, ...(c.metric ? { metric: c.metric, period: c.period || '' } : {}), claimed: typeof c.claimed_result === 'number' ? c.claimed_result : parseNumber(c.claimed_result), inputs: [] };
       const inputIssues = [];
       let unverifiedInputs = 0;
       for (const ref of refs) {
@@ -312,6 +334,7 @@ function auditCalculations(analysis, factAudit) {
         } else if (approxEq(r.claimed, ev.value, tolFor(r.claimed, ev.value))) {
           r.status = unverifiedInputs ? 'verified_arithmetic' : 'verified';
           r.note = unverifiedInputs ? `Arithmetic reproduces the result, but ${unverifiedInputs} input(s) are not verified against a source.` : 'Recomputed independently from source values; matches.';
+          if (roundingSlip(r.claimed, ev.value)) { r.rounding_difference = r.claimed - ev.value; r.note += ` The stated ${fmt(r.claimed)} differs from the exact ${ev.value} by one unit in its last digit (a rounding slip, not a calculation error).`; }
         } else {
           r.status = 'error';
           r.difference = r.claimed - ev.value;
@@ -337,11 +360,12 @@ function evalCheck(check, scope) {
   if (!op) return { ok: l.value !== 0, left: l.value };
   const r = safeEval(check.right, scope);
   if (!r.ok) return { ok: null, error: r.error };
-  const tolPct = Number(check.tolerance_pct) >= 0 ? Number(check.tolerance_pct) : 0.5;
-  const tol = Math.max(Math.abs(r.value) * tolPct / 100, 0.5 * 10 ** -decimals(r.value));
+  // equality allows only the rounding of the figures compared, unless the rule states its own tolerance
+  const stated = check.tolerance_pct !== undefined && check.tolerance_pct !== null && Number(check.tolerance_pct) >= 0;
+  const tol = stated ? Math.max(Math.abs(r.value) * Number(check.tolerance_pct) / 100, precisionTol(r.value)) : Math.max(precisionTol(l.value), precisionTol(r.value)) + 1e-9 * Math.max(1, Math.abs(r.value));
   const res = { '<': l.value < r.value, '>': l.value > r.value, '<=': l.value <= r.value + 1e-12, '>=': l.value >= r.value - 1e-12, '==': Math.abs(l.value - r.value) <= tol, '!=': Math.abs(l.value - r.value) > tol }[op];
   if (res === undefined) return { ok: null, error: `Unknown operator ${op}` };
-  return { ok: res, left: l.value, right: r.value, op };
+  return { ok: res, left: l.value, right: r.value, op, tolerance: ['==', '!='].includes(op) ? tol : undefined, tolerance_source: ['==', '!='].includes(op) ? (stated ? 'stated in the rule' : 'rounding of the compared figures') : undefined };
 }
 
 const GOOD = new Set(['verified', 'verified_ocr', 'verified_weak', 'user_provided', 'computed', 'verified_arithmetic', 'supported', 'satisfied', 'refuted_assertion', 'confirmed_assertion', 'forward_looking', 'consistent']);
@@ -358,7 +382,7 @@ function runAudit({ analysis, files, userTexts, replyText }) {
   const errors = [];
   const missing = asArray(analysis.missing_information).map((m) => ({ ...m, origin: 'model' }));
   let cid = 1;
-  const addContra = (o) => contradictions.push({ id: `X${cid++}`, ...o });
+  const addContra = (o) => { const x = { id: `X${cid++}`, ...o }; contradictions.push(x); return x; };
 
   // --- fact-level contradictions & errors
   for (const f of facts) {
@@ -383,7 +407,8 @@ function runAudit({ analysis, files, userTexts, replyText }) {
     const base = g[0];
     for (const other of g.slice(1)) {
       const a = base.audit_value, b = other.audit_value;
-      if (Math.abs(a - b) > Math.max(0.005 * Math.max(Math.abs(a), Math.abs(b)), 1e-9)) {
+      // the same metric for the same period may differ only by the rounding of the less precise figure
+      if (Math.abs(a - b) > Math.max(precisionTol(a), precisionTol(b)) + 1e-9 * Math.max(1, Math.abs(a), Math.abs(b))) {
         const where = (f) => (f.provenance ? `${f.provenance.file_name || 'user message'}${f.provenance.locator ? ' ' + f.provenance.locator : ''}` : f.source_type);
         addContra({ type: 'conflicting_sources', severity: 'high', refs: [base.id, other.id], difference: b - a, description: `${String(base.metric).replace(/_/g, ' ')}${base.period ? ' (' + base.period + ')' : ''} differs between sources: ${where(other)} gives ${fmt(b)}, ${fmt(Math.abs(b - a))} ${b > a ? 'higher' : 'lower'} (${fmt(Math.abs((b - a) / (a || 1)) * 100)}%) than ${fmt(a)} from ${where(base)}.` });
       }
@@ -506,7 +531,7 @@ function runAudit({ analysis, files, userTexts, replyText }) {
   for (const n of numbersInText(textToScan)) {
     const v = Math.abs(n.value);
     const before = textToScan.slice(Math.max(0, n.index - 8), n.index).toLowerCase();
-    if (/(rows?|lines?|page|p\.|l|cell|col(umn)?|note)\s*$/.test(before) || /[a-z]$/i.test(before)) continue;
+    if (/(rows?|lines?|page|p\.|l|cell|col(umn)?|note)\s*$/.test(before) || /[a-z_]$/i.test(before)) continue; // part of an id such as file_919b…
     if (v === 0 || (Number.isInteger(v) && v >= 1900 && v <= 2100 && !/[,$]/.test(n.raw)) || (v <= 12 && Number.isInteger(v) && !/[%$.]/.test(n.raw))) continue;
     if (!isTraced(v) && !isTraced(n.value)) {
       const ctx = textToScan.slice(Math.max(0, n.index - 40), n.index + n.raw.length + 30).replace(/\s+/g, ' ');
@@ -557,15 +582,108 @@ function runAudit({ analysis, files, userTexts, replyText }) {
   // --- the same gap reported twice (by the model and by the audit) is listed once
   { const seen = new Set(); for (let i = missing.length - 1; i >= 0; i--) { const k = normalise(missing[i].text || ''); if (seen.has(k)) missing.splice(i, 1); else seen.add(k); } }
 
+  // --- conflicts between pieces of evidence. Declared conflicts are recomputed and confirmed or rejected;
+  // a converted figure (a calculation with a metric) is also compared with facts for the same metric.
+  const conflicts = [];
+  {
+    const cById = Object.fromEntries(calcs.map((c) => [c.id, c]));
+    const fById = Object.fromEntries(facts.map((f) => [f.id, f]));
+    const under = (id, seen = new Set()) => { if (seen.has(id)) return seen; seen.add(id); const c = cById[id]; if (c) for (const i of c.inputs || []) under(i.id, seen); return seen; };
+    const leafFacts = (id) => [...under(id)].filter((x) => fById[x]);
+    const item = (id) => {
+      const f = fById[id];
+      if (f) return { id, label: f.label, value: f.audit_value ?? f.claimed_value, metric: f.metric, period: f.period, ok: !['mismatch', 'not_found', 'unsourced', 'invalid_locator', 'unreadable_source'].includes(f.status) };
+      const c = cById[id];
+      if (c) return { id, label: c.description, value: typeof c.recomputed === 'number' ? c.recomputed : null, metric: c.metric, period: c.period, ok: ['verified', 'computed', 'verified_arithmetic'].includes(c.status) };
+      return null;
+    };
+    const srcOf = (id) => [...new Set(leafFacts(id).map((fid) => { const f = fById[fid]; const p = f.provenance || {}; return p.file_name ? `${p.file_name}${p.page ? ` p.${p.page} line ${p.line}` : p.locator ? ` ${p.locator}` : ''}` : f.source_type === 'user_message' ? 'user message' : f.source_type === 'model_knowledge' ? 'general knowledge' : 'no source'; }))];
+    const tol = (a, b) => Math.max(precisionTol(a), precisionTol(b)) + 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+    const pctOf = (d, base) => (base ? Math.abs(d / base) * 100 : null);
+    const describe = (A, B) => {
+      const d = A.value - B.value, p = pctOf(d, B.value);
+      return `${A.label} (${fmt(A.value)}, from ${srcOf(A.id).join(', ')}) is ${fmt(Math.abs(d))} ${d > 0 ? 'higher' : 'lower'}${p !== null ? ` (${fmt(+p.toFixed(1))}%)` : ''} than ${B.label} (${fmt(B.value)}, from ${srcOf(B.id).join(', ')}).`;
+    };
+    const covered = new Set();
+    for (const v of asArray(analysis.conflicts)) {
+      const ids = asArray(v && v.between).slice(0, 2).map(String);
+      const [A, B] = ids.map(item);
+      const entry = { id: String(v.id || `V${conflicts.length + 1}`), between: ids, declared: true, description_by_analysis: v.description || '', handling_by_analysis: v.handling || '' };
+      if (!A || !B) { conflicts.push({ ...entry, status: 'invalid', note: `The conflict refers to ${ids.filter((x) => !item(x)).join(', ') || 'items'} that do not exist in the analysis.` }); continue; }
+      entry.values = [A.value, B.value];
+      if (typeof A.value !== 'number' || typeof B.value !== 'number') { conflicts.push({ ...entry, status: 'cannot_evaluate', note: 'One of the values could not be recomputed.' }); continue; }
+      const shared = leafFacts(A.id).filter((x) => leafFacts(B.id).includes(x));
+      if (shared.length) { conflicts.push({ ...entry, status: 'not_independent', note: `Both sides are built from the same evidence (${shared.join(', ')}), so this is not a conflict between sources.` }); continue; }
+      ids.forEach((x) => covered.add(x));
+      const d = A.value - B.value;
+      entry.difference = d; entry.difference_pct = pctOf(d, B.value);
+      if (Math.abs(d) <= tol(A.value, B.value)) { conflicts.push({ ...entry, status: 'not_confirmed', note: `The audit recomputed both values (${fmt(A.value)} and ${fmt(B.value)}); they agree within rounding, so the declared conflict is not confirmed.` }); continue; }
+      const x0 = { type: 'conflicting_sources', origin: 'declared_by_analysis', severity: 'high', refs: [A.id, B.id, ...new Set([...leafFacts(A.id), ...leafFacts(B.id)])], difference: d, established: true, description: `Conflicting evidence: ${describe(A, B)}`, handling_by_analysis: entry.handling_by_analysis, conflict_id: entry.id };
+      const x = addContra(x0);
+      conflicts.push({ ...entry, status: 'confirmed', contradiction: x.id, sources: [srcOf(A.id), srcOf(B.id)], note: 'Confirmed by recomputing both values from the evidence.' });
+    }
+    // a claim that two figures differ (rule check "!=") which holds is a conflict the analysis asserted
+    for (const cl of claims.filter((c) => c.check && c.check.op === '!=' && c.check.result && c.check.result.ok === true)) {
+      const L = refsOf(String(cl.check.left ?? '')), R = refsOf(String(cl.check.right ?? ''));
+      if (L.length !== 1 || R.length !== 1) continue;
+      const [A, B] = [item(L[0]), item(R[0])];
+      if (!A || !B || typeof A.value !== 'number' || typeof B.value !== 'number' || (covered.has(A.id) && covered.has(B.id))) continue;
+      if (leafFacts(A.id).some((x) => leafFacts(B.id).includes(x))) continue;
+      const d = A.value - B.value;
+      if (Math.abs(d) <= tol(A.value, B.value)) continue;
+      covered.add(A.id); covered.add(B.id);
+      const x0 = { type: 'conflicting_sources', origin: 'claim_check', severity: 'high', refs: [A.id, B.id, ...new Set([...leafFacts(A.id), ...leafFacts(B.id)])], difference: d, established: true, description: `Conflicting evidence: ${describe(A, B)}` };
+      const x = addContra(x0);
+      conflicts.push({ id: `V-${cl.id}`, between: [A.id, B.id], declared: true, status: 'confirmed', values: [A.value, B.value], difference: d, difference_pct: pctOf(d, B.value), contradiction: x.id, sources: [srcOf(A.id), srcOf(B.id)], description_by_analysis: cl.text, handling_by_analysis: '', note: `Asserted by claim ${cl.id} and confirmed by recomputing both values.` });
+    }
+    // undeclared: a converted figure that disagrees with a fact for the same metric and a compatible period
+    const per = (p) => normalise(p || '');
+    for (const c of calcs.filter((k) => k.metric && typeof k.recomputed === 'number' && ['verified', 'computed', 'verified_arithmetic'].includes(k.status))) {
+      for (const f of facts.filter((y) => y.metric && normalise(y.metric) === normalise(c.metric) && typeof (y.audit_value ?? y.claimed_value) === 'number')) {
+        if (covered.has(c.id) && covered.has(f.id)) continue;
+        if (per(c.period) && per(f.period) && per(c.period) !== per(f.period)) continue;
+        if (leafFacts(c.id).includes(f.id)) continue;
+        const A = item(c.id), B = item(f.id), d = A.value - B.value;
+        if (Math.abs(d) <= tol(A.value, B.value)) continue;
+        covered.add(c.id); covered.add(f.id);
+        const x0 = { type: 'conflicting_sources', origin: 'metric_comparison', severity: 'high', refs: [c.id, f.id, ...leafFacts(c.id)], difference: d, established: true, description: `Conflicting evidence (not declared by the analysis): ${describe(A, B)}` };
+        const x = addContra(x0);
+        conflicts.push({ id: `VA${conflicts.length + 1}`, between: [c.id, f.id], declared: false, status: 'confirmed', values: [A.value, B.value], difference: d, difference_pct: pctOf(d, B.value), contradiction: x.id, sources: [srcOf(c.id), srcOf(f.id)], handling_by_analysis: '', note: 'Found by the audit: same metric, compatible period, different values.' });
+      }
+    }
+    // conflicts found between extracted facts or files are listed too
+    for (const x of contradictions.filter((y) => y.type === 'conflicting_sources' && !conflicts.some((v) => v.contradiction === y.id))) conflicts.push({ id: `VS${conflicts.length + 1}`, between: x.refs.slice(0, 2), declared: false, status: 'confirmed', difference: x.difference, contradiction: x.id, handling_by_analysis: '', note: 'Found by the audit when comparing sources.' });
+  }
+
+  // --- the answer must not present the model's own certainty as a measured confidence
+  const selfConfidence = [];
+  {
+    const re = /[^.\n]*\b(?:(?:my |our |the )?confidence(?: level)?(?: in [^.\n]{0,40})?\s*(?:is|:|=|of|remains)?\s*(?:very |fairly |quite )?(?:high|moderate|medium|low|strong|weak|\d{1,3}\s?%)|(?:i am|i'm|we are)\s+(?:very |fairly |highly |quite )?(?:confident|certain|sure)|\d{1,3}\s?%\s+(?:confident|certain|sure|likely to be (?:right|correct)))[^.\n]*[.\n]?/gi;
+    let m;
+    while ((m = re.exec(replyText || ''))) selfConfidence.push({ text: m[0].replace(/\*\*/g, '').trim(), note: 'The answer states the model\'s own confidence. It is not used: confidence in QRS comes only from the audit\'s evidence-support score and recorded outcomes.' });
+  }
+
   // --- findings the analysis itself identified. A source problem that a verified calculation in the analysis
   // quantifies exactly (e.g. "the total is understated by 100,000") is reported, not ignored, by the conclusion:
   // it is listed as identified and confirmed, and is not counted again as an unresolved contradiction.
+  // Equal amounts are not enough: the calculation must also be built from the figures the finding is about
+  // (two unrelated gaps of 20 are not the same problem).
   const okCalcs = calcs.filter((c) => ['verified', 'computed'].includes(c.status) && typeof c.recomputed === 'number');
+  const calcById = Object.fromEntries(calcs.map((c) => [c.id, c]));
+  const factsUnder = (id, seen = new Set()) => {
+    if (seen.has(id)) return seen; seen.add(id);
+    const c = calcById[id];
+    if (c) for (const i of c.inputs || []) factsUnder(i.id, seen);
+    return seen;
+  };
+  const exprFacts = (e) => { const out = new Set(); for (const r of refsOf(String(e || ''))) factsUnder(r, out); return out; };
+  const overlaps = (set, refs) => refs.some((r) => set.has(r));
   for (const x of contradictions) {
     if (!['source_internal_inconsistency', 'conflicting_sources'].includes(x.type) || typeof x.difference !== 'number' || !x.difference) continue;
     const d = Math.abs(x.difference);
-    const c = okCalcs.find((k) => Math.abs(Math.abs(k.recomputed) - d) <= Math.max(0.005, d * 1e-6));
-    if (c) x.acknowledged_by = c.id;
+    const c = okCalcs.find((k) => Math.abs(Math.abs(k.recomputed) - d) <= Math.max(0.005, d * 1e-6) && overlaps(factsUnder(k.id), x.refs));
+    if (c && x.type === 'conflicting_sources') x.identified_by = c.id; // quantified, but which source is right stays open
+    else if (c) x.acknowledged_by = c.id;
   }
   // a rule written by the analysis that restates a finding already listed is the same finding, not a second one
   for (const x of contradictions.filter((y) => y.type === 'constraint_violation')) {
@@ -573,7 +691,10 @@ function runAudit({ analysis, files, userTexts, replyText }) {
     const ev = k && k.evaluation;
     if (!ev || typeof ev.left !== 'number' || typeof ev.right !== 'number') continue;
     const gap = Math.abs(ev.left - ev.right);
-    const same = contradictions.find((y) => y !== x && y.type !== 'constraint_violation' && typeof y.difference === 'number' && Math.abs(Math.abs(y.difference) - gap) <= Math.max(0.005, gap * 1e-6));
+    const src = asArray(analysis.constraints).find((q) => q && q.id === k.id) || {};
+    const chk = src.check || {};
+    const used = new Set([...exprFacts(chk.left ?? chk.expression), ...exprFacts(chk.right), ...exprFacts(src.left ?? src.expression), ...exprFacts(src.right)]);
+    const same = contradictions.find((y) => y !== x && y.type !== 'constraint_violation' && typeof y.difference === 'number' && Math.abs(Math.abs(y.difference) - gap) <= Math.max(0.005, gap * 1e-6) && overlaps(used, y.refs));
     if (same) { x.severity = 'info'; x.duplicate_of = same.id; x.description += ` This is the same discrepancy as ${same.id}.`; }
   }
 
@@ -649,11 +770,17 @@ function runAudit({ analysis, files, userTexts, replyText }) {
   for (const c of claims) (c.status === 'supported' ? uncertainty.supported : c.status === 'contradicted' ? uncertainty.proven_false : ['partially_supported', 'undermined', 'forward_looking'].includes(c.status) ? uncertainty.uncertain : uncertainty.unverifiable).push(c.id);
 
   return {
-    facts, calculations: calcs, claims, constraints, predictions, assumptions, contradictions, missing, untraced, integrity, errors,
+    facts, calculations: calcs, claims, constraints, predictions, assumptions, contradictions, missing, untraced, integrity, errors, conflicts, self_confidence: selfConfidence,
     uncertainty, conclusion: { statement: concl.statement, type: concl.type, depends_on: deps, dependency_status: depStatus, check: concl.check ? { ...concl.check, result: conclusionCheck } : null },
     chain: [...chain], verdict, verdict_reasons: acknowledged.length ? [...reasons, `${acknowledged.length} problem(s) in the sources were identified by the analysis and confirmed independently by the audit (${acknowledged.map((x) => `${x.id} via ${x.acknowledged_by}`).join(', ')}).`] : reasons,
     stats: { facts: facts.length, chain_facts: chainFacts.length, verified_facts: verifiedFacts.length, user_facts: userFacts.length, calcs: calcs.length, chain_calcs: chainCalcs.length, calc_errors: calcs.filter((c) => c.status === 'error').length, calcs_verified: calcs.filter((c) => ['verified', 'verified_arithmetic', 'computed'].includes(c.status)).length, contradictions: contradictions.length, relevant_contradictions: relevantContra.length, high_missing: highMissing.length, medium_missing: missing.filter((m) => m.materiality === 'medium').length },
   };
 }
 
-module.exports = { runAudit, evalCheck, FACT_STRENGTH, relevantToChain };
+// The exported audit: the main audit above, then the independent Rust cross-check (verify.js).
+function runAuditVerified(args) {
+  const a = runAudit(args);
+  return require('./verify').crossVerify(a, (args.files || []).map((f) => f.id));
+}
+
+module.exports = { runAudit: runAuditVerified, runAuditUnverified: runAudit, evalCheck, FACT_STRENGTH, relevantToChain, precisionTol, tolFor };

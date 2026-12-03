@@ -10,7 +10,7 @@ const { evidenceSupport, reliabilityStats, calibrate } = require('../server/conf
 const dir = path.join(__dirname, '..', 'samples', 'files');
 async function load(id, name) {
   const p = await parseFile(path.join(dir, name), name);
-  const f = { id, name, kind: p.kind, status: p.status, issues: p.issues || [], extract: { sheets: p.sheets, pages: p.pages, ocr: p.ocr || null } };
+  const f = { id, name, kind: p.kind, status: p.status, issues: p.issues || [], extract: { sheets: p.sheets, pages: p.pages, ocr: p.ocr || null, validation: p.validation || null } };
   f.checks = p.status === 'failed' ? [] : integrityChecks(f);
   return f;
 }
@@ -126,7 +126,9 @@ const t = (name, fn) => { try { fn(); pass++; console.log('  ✔', name); } catc
     const tot = (f, ref) => f.checks.find((c) => c.check === 'total_sum' && c.ref === ref);
     t('expense total excludes revenue, COGS and gross profit', () => { const c = tot(is, 'S!B9'); assert(c.ok); assert.deepEqual(c.components.map((x) => x.label), ['Selling expenses', 'Administrative expenses', 'Research and development']); });
     t('wrong total: discrepancy and its direction are stated', () => { const c = tot(is, 'S!C9'); assert(!c.ok); assert.equal(c.recomputed, 100); assert.equal(c.difference, 5); assert.equal(c.direction, 'overstated'); assert.match(c.message, /5 higher/); });
-    t('income before tax bridges interest and other items with their signs', () => assert(is.checks.filter((c) => /Income before tax/.test(c.label)).every((c) => c.ok)));
+    t('income before tax bridges interest and other items with their signs', () => assert(is.checks.filter((c) => c.check === 'identity' && /Income before tax/.test(c.label)).every((c) => c.ok)));
+    // FY2024 operating income 125 = gross profit − the overstated total, so the true figures are 130, 120 and 91
+    t('lines built on the overstated total inherit it (understated by 5)', () => { const p = is.checks.filter((c) => c.check === 'propagated_error').map((c) => `${c.ref} ${c.recomputed} ${c.direction}`).sort(); assert.deepEqual(p, ['S!C10 130 understated', 'S!C13 120 understated', 'S!C15 91 understated']); });
     t('stated margin is recomputed from its own statement', () => { const m = is.checks.filter((c) => c.check === 'margin'); assert(m.length >= 4); assert(!m.find((c) => c.ref === 'S!C17').ok); assert(m.find((c) => c.ref === 'S!B16').ok); });
     t('a margin row is never treated as gross profit dollars', () => assert(!is.checks.some((c) => c.check === 'identity' && /Gross profit/.test(c.label) && /B16|C16/.test(c.ref))));
     // nested balance sheet, no blank rows; year-like amounts are data, not headers

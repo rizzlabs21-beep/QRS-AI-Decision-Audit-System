@@ -39,12 +39,23 @@ const CLASSES = [
 ];
 const TOTAL_WORD = /^(total|subtotal|sub total)\b|\btotal$/;
 
+// Words that describe how a figure was obtained, not what it is: "Reported total assets" is total assets.
+const QUALIFIER = /^((as )?reported|stated|audited|unaudited|per (the )?(books|ledger|company|management)) /;
+// "… per balance sheet" / "… according to the cash flow statement": a figure repeated from another statement
+const REFERENCE = /\b(per|from|according to|as shown (in|on)) (the )?(balance sheet|income statement|cash flow( statement)?|statement of (financial position|cash flows?)|p and l|bs)$/;
 function classify(label) {
-  const l = norm(label);
-  if (!l) return { cls: null, kind: 'none', nlabel: l };
-  for (const [cls, kind, re] of CLASSES) if (re.test(l)) return { cls, kind, nlabel: l };
-  if (TOTAL_WORD.test(l)) return { cls: 'total', kind: 'total', nlabel: l };
-  return { cls: null, kind: 'leaf', nlabel: l };
+  const full = norm(label);
+  if (!full) return { cls: null, kind: 'none', nlabel: full };
+  // bracketed notes such as "(including COGS)" or "(USD)" are kept as notes, not as part of the name
+  const notes = (String(label).match(/\(([^)]*)\)/g) || []).map((x) => norm(x));
+  const core = norm(String(label).replace(/\([^)]*\)/g, ' ')).replace(QUALIFIER, '');
+  const extra = { nlabel: full, core, notes: notes.length ? notes : undefined, qualified: core !== full || undefined };
+  if (REFERENCE.test(core)) return { cls: 'reference', kind: 'reference', ...extra };
+  for (const l of core && core !== full ? [core, full] : [full]) {
+    for (const [cls, kind, re] of CLASSES) if (re.test(l)) return { cls, kind, ...extra };
+  }
+  if (TOTAL_WORD.test(core || full)) return { cls: 'total', kind: 'total', ...extra };
+  return { cls: null, kind: 'leaf', ...extra };
 }
 
 // Which classes may be summed into a total of a given class. null = any leaf/total that is not a result or ratio.
@@ -55,7 +66,7 @@ const COMPONENTS = {
 };
 const NEVER_COMPONENT = new Set(['revenue', 'gross_profit', 'operating_income', 'pretax_income', 'net_income', 'ebitda', 'cfo', 'fcf', 'closing_balance']);
 function canBeComponentOf(totalCls, row, totalLabel = '') {
-  if (!row.label || row.kind === 'ratio' || row.kind === 'result' || NEVER_COMPONENT.has(row.cls)) return false;
+  if (!row.label || row.kind === 'ratio' || row.kind === 'result' || row.kind === 'reference' || NEVER_COMPONENT.has(row.cls)) return false;
   // a revenue total is the only total that may sum revenue lines
   if (totalCls === 'revenue') return row.cls === 'revenue' || row.cls === null;
   if (row.cls === 'revenue') return false;
@@ -346,6 +357,10 @@ function cogsInSection(rows, ti) {
 // Does an operating-expense total include cost of sales? Only if the statement itself says so:
 // there is no gross profit line, and operating income is reported as revenue minus this total.
 function includesCogs(rows, ti, col) {
+  // the label itself can say so: "Total operating expenses (including COGS)"
+  const said = (rows[ti].notes || []).concat(rows[ti].nlabel || '').join(' ');
+  if (/\b(including|incl|inc|includes)\b.*\b(cogs|cost of (goods sold|sales|revenue))\b/.test(said)) return { decided: true, why: 'its label says it includes cost of goods sold' };
+  if (/\b(excluding|excl|excludes)\b.*\b(cogs|cost of (goods sold|sales|revenue))\b/.test(said)) return { decided: false, excluded: true };
   if (rows.some((r) => r.cls === 'gross_profit' && r.nums.size)) return { decided: false };
   const rev = rows.find((r) => r.cls === 'revenue' && r.nums.has(col)), oi = rows.slice(ti + 1).find((r) => r.cls === 'operating_income' && r.nums.has(col));
   if (!rev || !oi) return { decided: false };
@@ -384,9 +399,36 @@ function linkDerived(findings) {
     if (Math.abs(corrected - f.stated) <= Math.max(0.011, Math.abs(f.stated) * 1e-6)) {
       f.derived_from = hit.map((c) => c.ref);
       f.severity = 'info';
+      f.stated_correct = true; // the line itself is right; only the total it is compared with is wrong
       f.message += ` This follows from the error in ${hit.map((c) => `${c.label} (${c.ref})`).join(', ')}: with its recomputed value the identity holds, so it is the same problem, not a second one.`;
     }
   }
+  // A line that is consistent with its inputs but uses a misstated figure inherits the misstatement:
+  // "Net income = Operating income − interest − tax" holds, yet operating income is overstated by 30,000,
+  // so the reported net income is overstated by the same 30,000.
+  const wrong = new Map(findings.filter((f) => !f.ok && !f.stated_correct && typeof f.stated === 'number' && typeof f.recomputed === 'number' && ['total_sum', 'identity'].includes(f.check)).map((f) => [f.ref, f]));
+  const extra = [], seen = new Set();
+  // repeat until nothing new is inherited: lines are not always listed in calculation order
+  for (let pass = 0, grew = true; grew && pass < 10; pass++) {
+  grew = false;
+  for (const f of findings) {
+    if (!f.ok || f.check !== 'identity' || !f.components || typeof f.stated !== 'number' || seen.has(f)) continue;
+    const hit = f.components.filter((c) => wrong.has(c.ref) && c.ref !== f.ref);
+    if (!hit.length) continue;
+    const shift = hit.reduce((s, c) => { const w = wrong.get(c.ref); return s + ((c.role || 1) < 0 ? -1 : 1) * (w.stated - w.recomputed); }, 0);
+    if (Math.abs(shift) <= Math.max(0.011, Math.abs(f.stated) * 1e-6)) continue;
+    const corrected = f.stated - shift;
+    const what = String(f.label).split(' = ')[0];
+    const roots = [...new Set(hit.flatMap((c) => { const w = wrong.get(c.ref); return w.derived_from || (w.via_total ? [w.via_total] : [w.ref]); }))];
+    const pf = { check: 'propagated_error', ok: false, severity: 'medium', ref: f.ref, label: what, rule: f.label, period: f.period, stated: f.stated, recomputed: round6(corrected), difference: round6(shift), direction: shift > 0 ? 'overstated' : 'understated', derived_from: roots,
+      components: f.components,
+      message: `${what} at ${f.ref} is calculated correctly (${f.label}), but it uses ${hit.map((c) => `${c.label} (${c.ref})`).join(', ')}, which is misstated; with the recomputed value it would be ${fmt(corrected)}, so the reported ${fmt(f.stated)} is ${fmt(Math.abs(shift))} too ${shift > 0 ? 'high' : 'low'} (${shift > 0 ? 'overstated' : 'understated'}). Same root cause as ${roots.join(', ')}.` };
+    extra.push(pf);
+    wrong.set(f.ref, pf); // a later line that uses this one inherits it too
+    seen.add(f); grew = true;
+  }
+  }
+  findings.push(...extra);
   return findings;
 }
 
@@ -397,7 +439,8 @@ const IDENTITIES = [
   { name: 'Operating income = Gross profit − Operating expenses', result: 'operating_income', plus: ['gross_profit'], minus: ['total_opex'] },
   { name: 'Operating income = Revenue − Total costs and expenses', result: 'operating_income', plus: ['revenue'], minus: ['total_expenses'], unless: ['gross_profit'] },
   { name: 'Net income = Income before tax − Income tax', result: 'net_income', plus: ['pretax_income'], minus: ['tax'] },
-  { name: 'Total assets = Total liabilities + Total equity', result: 'total_assets', plus: ['total_liabilities', 'total_equity'], minus: [] },
+  // when a 'total liabilities and equity' line exists it is checked against total assets instead (one finding, not two)
+  { name: 'Total assets = Total liabilities + Total equity', result: 'total_assets', plus: ['total_liabilities', 'total_equity'], minus: [], unless: ['total_le'] },
   { name: 'Total liabilities and equity = Total assets', result: 'total_le', plus: ['total_assets'], minus: [] },
   { name: 'Free cash flow = Cash from operations − Capital expenditure', result: 'fcf', plus: ['cfo'], minus: ['capex'] },
   { name: 'Closing balance = Opening balance + Deposits − Withdrawals', result: 'closing_balance', plus: ['opening_balance', /^total (deposits|credits)$/], minus: [/^total (withdrawals|debits)$/] },

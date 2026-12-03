@@ -109,6 +109,8 @@ kbd { font: 500 10.5px var(--mono); border: 1px solid var(--line2); border-radiu
 .av { flex: none; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; font: 700 12px var(--head); color: var(--accent); background: var(--accent-bg); border: 1px solid var(--accent-line); margin-top: 2px; }
 .msg.assistant .bubble { color: var(--text); padding: 2px 0 0; font-size: 14.5px; line-height: 1.65; }
 .bubble.err { color: var(--bad) !important; }
+.retry-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; color: var(--text); font-size: 12px; }
+.proc-slow { color: var(--warn); font-size: 12px; margin: 6px 0 0; }
 .bubble p { margin: 0 0 10px; } .bubble p:last-child { margin-bottom: 0; }
 .bubble ul, .bubble ol { margin: 4px 0 10px; padding-left: 20px; } .bubble li { margin: 3px 0; }
 .bubble h1, .bubble h2, .bubble h3, .bubble h4 { font-size: 15px; margin: 14px 0 6px; font-weight: 600; }
@@ -442,3 +444,61 @@ table.tt { border: 0; } .tsec .tbl table.tt td { word-break: break-word; }
 .cl-s .vdot { width: 6px; height: 6px; }
 .cl-time { margin-left: auto !important; color: var(--faint); flex: none; }
 .chat-list .empty-small { cursor: default; }
+
+/* audit effect, demo label, outcome form */
+.rep-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 12px 0 4px; }
+.rep-actions .muted { font-size: 11.5px; font-family: var(--mono); }
+.eff-h { margin: 0 0 8px; font-size: 13px; font-weight: 500; color: var(--text); }
+.eff-checked { font-size: 12px; color: var(--text2); line-height: 1.6; margin: 6px 0 4px; }
+.excerpt { font-size: 11.5px; color: var(--text2); margin-top: 3px; font-style: italic; line-height: 1.45; }
+.demo-flag { margin-bottom: 10px; }
+.oc-form { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line2); border-radius: var(--r-sm); background: var(--panel2); margin: 4px 0 8px; }
+.oc-q { font: 500 12.5px var(--head); }
+.oc-hint { font-size: 11.5px; }
+.oc-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.oc-form select, .oc-form input, .oc-form textarea { font: 12.5px var(--body); color: var(--text); background: var(--panel); border: 1px solid var(--line2); border-radius: 7px; padding: 6px 8px; }
+.oc-form textarea { resize: vertical; width: 100%; box-sizing: border-box; }
+.oc-form input { flex: 1; min-width: 120px; }
+.item.old { opacity: .7; }
+.item.upd { border-left-color: var(--accent); }
+#demo-btn svg { color: var(--accent); }
+.demo-hint { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+.demo-hint .btn svg { color: var(--accent); }
+.about-list { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; line-height: 1.6; color: var(--text2); }
+.about-list li { margin-bottom: 3px; }
+@media (max-width: 900px) { #demo-btn span { display: none; } #demo-btn::after { content: "Demo"; } }
+.ws-title { flex: 1 1 auto; overflow: hidden; } .ws-title span { overflow: hidden; text-overflow: ellipsis; }
+.ws-head > .head-tools, .ws-head > .engine-pill, .ws-head > .btn { flex: none; }
+.ws-head .head-tools { margin-left: 0; }
+@media (max-width: 600px) {
+  .ws-head { gap: 6px; padding: 0 10px; }
+  .ws-title { flex: 0 1 auto; }
+  #engine-pill-text, #new-chat span { display: none; }
+  .engine-pill { padding: 0 8px; }
+  #demo-btn { padding: 0 9px; }
+}
+/* the running card keeps its full height; the thread scrolls instead of squeezing it */
+#thread > * { flex-shrink: 0; }
+
+/* ---------- guided demo ---------- */
+.btn.attract { position: relative; border-color: var(--accent); color: var(--text); }
+.btn.attract::before { content: ""; position: absolute; inset: -1px; border: 1px solid var(--accent); border-radius: inherit; animation: attract 1.8s ease-out infinite; pointer-events: none; }
+@keyframes attract { 0% { transform: scale(1); opacity: .8; } 70%, 100% { transform: scale(1.18, 1.45); opacity: 0; } }
+.demo-callout { position: fixed; z-index: 40; background: var(--panel2); border: 1px solid var(--accent); border-radius: 10px; padding: 9px 12px; font-size: 12.5px; line-height: 1.45; color: var(--text); cursor: pointer; animation: rise .35s ease-out, bob 2.4s ease-in-out .35s infinite; }
+.demo-callout::before { content: ""; position: absolute; top: -6px; left: calc(var(--arrow, 50%) - 5px); width: 10px; height: 10px; background: var(--panel2); border-left: 1px solid var(--accent); border-top: 1px solid var(--accent); transform: rotate(45deg); }
+.demo-callout .muted { display: block; }
+@keyframes bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 3px; } }
+#input.typing { caret-color: var(--accent); border-color: var(--accent); }
+#send.pressed { transform: scale(.9); transition: transform .15s; }
+.tour { position: fixed; right: 16px; bottom: 16px; z-index: 45; width: min(340px, calc(100vw - 32px)); background: var(--panel2); border: 1px solid var(--line2); border-left: 3px solid var(--accent); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); animation: rise .3s ease-out; }
+.tour-k { display: flex; justify-content: space-between; align-items: center; gap: 8px; font: 500 11px var(--mono); color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.tour-dots { display: flex; gap: 4px; } .tour-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--line2); } .tour-dots i.done { background: var(--text2); } .tour-dots i.on { background: var(--accent); }
+.tour h4 { margin: 6px 0 3px; font: 600 15px var(--head); }
+.tour p { margin: 0 0 10px; font-size: 12.5px; color: var(--text2); line-height: 1.5; }
+.tour-act { display: flex; justify-content: flex-end; gap: 8px; }
+.tour-focus { outline: 1px solid var(--accent); outline-offset: 3px; border-radius: 10px; transition: outline-color .3s; }
+@media (max-width: 900px) { .tour { left: 12px; right: 12px; bottom: 66px; width: auto; } }
+@media (prefers-reduced-motion: reduce) { .btn.attract::before, .demo-callout { animation: none; } }
+.tour-prog { height: 2px; margin: 10px -14px -12px; background: var(--line); border-radius: 0 0 10px 10px; overflow: hidden; }
+.tour-prog i { display: block; height: 100%; width: 0; background: var(--accent); }
+.tour-act { flex-wrap: wrap; }

@@ -32,3 +32,10 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Python virtual environment and tool caches
+.venv/
+.ruff_cache/
+
+# Rust build output (rebuild with: cargo build --release in verifier/)
+verifier/target/

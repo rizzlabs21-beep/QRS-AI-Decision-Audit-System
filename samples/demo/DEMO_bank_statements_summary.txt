@@ -1,0 +1,6 @@
+SYNTHETIC DEMO DATA - fictional applicant, not a real person or business
+Harbor Lane Bakery LLC (fictional) - Business bank account statement summary
+Statement date: 2026-01-15
+Period covered: last 12 months (January 2025 - December 2025)
+Average monthly revenue (deposits): $18,000
+Note: summary figure only; individual monthly statements not attached.
