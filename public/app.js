@@ -677,8 +677,9 @@ async function loadChat(chatId, { decisionId = null } = {}) {
   const pick = decisionId || (latest && latest.id);
   if (pick && !(state.running && state.running.chatId === chatId && !decisionId)) selectDecision(pick);
 }
-function newChat() {
-  if (!state.chatId && !state.messages.length && !(state.running && state.running.chatId === null)) { $('#input').focus({ preventScroll: true }); return; }
+function newChat({ fromTour = false } = {}) {
+  if (!fromTour) stopTour(); // leaving the demo: its walkthrough card and highlights go too
+  if (!state.chatId && !state.messages.length && !(state.running && state.running.chatId === null)) { if (state.current) clearInspector(); $('#input').focus({ preventScroll: true }); return; }
   loadChat(null);
   $('#input').focus({ preventScroll: true });
 }
@@ -700,7 +701,7 @@ function renderChats() {
     items.push(`<li data-chat="${h(c.id)}" class="${c.id === state.chatId ? 'on' : ''}"><div class="cl-t">${h(c.title || 'Untitled chat')}</div><div class="cl-s">${run ? '<span class="t-ok">Analysing…</span>' : `${c.decisions.length ? `${dots}<span>${c.decisions.map((d) => `D${d.seq}`).slice(0, 3).join(', ')}${c.decisions.length > 3 ? '…' : ''}</span>` : '<span>No decisions</span>'}`}<span class="cl-time">${ago(c.updated_at)}</span></div></li>`);
   }
   ul.innerHTML = items.join('') || '<li class="empty-small">Your conversations appear here.</li>';
-  $$('li[data-chat]', ul).forEach((li) => li.onclick = () => { if (li.dataset.chat !== state.chatId) loadChat(li.dataset.chat); setView('chat'); closeSide(); });
+  $$('li[data-chat]', ul).forEach((li) => li.onclick = () => { if (li.dataset.chat !== state.chatId) { stopTour(); loadChat(li.dataset.chat); } setView('chat'); closeSide(); });
 }
 
 // ---------- inspector ----------
@@ -1415,6 +1416,14 @@ function tourFocus(el) {
   $$('.tour-focus').forEach((x) => x.classList.remove('tour-focus'));
   if (el) el.classList.add('tour-focus');
 }
+// end the walkthrough without opening anything (the person moved on, e.g. to a new chat)
+function stopTour() {
+  const T = tour; if (!T) return;
+  T.skipped = true; T.cancelled = true;
+  if (T.wake) T.wake();
+  const inp = $('#input'); if (T.phase === 'typing') inp.value = '';
+  endTour();
+}
 function endTour() {
   tourFocus(null);
   const b = $('#tour'); if (b) b.remove();
@@ -1477,7 +1486,7 @@ async function decisionShown(id) {
 async function liveRun(T) {
   T.phase = 'typing';
   if (narrow()) setView('chat');
-  if (state.chatId) newChat();
+  if (state.chatId || state.current) newChat({ fromTour: true });
   tourSay('Demo · step 1 of 3', 'Writing the question', 'Four synthetic documents are attached: bank statement summary, tax return, bank note and credit report.');
   // 1. type the real demo question into the composer (3 s)
   const inp = $('#input');
@@ -1490,6 +1499,7 @@ async function liveRun(T) {
     inp.value = text.slice(0, Math.ceil(text.length * f)); autosize(); inp.scrollTop = inp.scrollHeight; tourProg(f);
     await new Promise((r) => requestAnimationFrame(r));
   }
+  if (T.cancelled) { autosize(); return; } // left before the question was sent: nothing runs
   if (!T.skipped) { $('#send').classList.add('pressed'); await T.wait(350); $('#send').classList.remove('pressed'); }
   inp.value = ''; inp.readOnly = false; inp.classList.remove('typing'); autosize();
   // 2. the real analysis, narrated from the stages the server reports
@@ -1511,10 +1521,12 @@ async function liveRun(T) {
   }
   startRun({ demo: true, text: '' });
   const msg = await done;
+  if (tour !== T) return; // walkthrough was stopped; the run itself finished normally
   state.onStage = null;
   const dec = msg && msg.meta && msg.meta.decision;
   if (!dec) { endTour(); if (!T.skipped) toast('The demo run did not finish. Use Retry in the chat to run it again.', 'bad'); return; }
-  if (!(await decisionShown(dec.id))) { endTour(); return; }
+  if (!(await decisionShown(dec.id))) { if (tour === T) endTour(); return; }
+  if (tour !== T) return;
   if (T.skipped) { finishTour(T); return; }
   return walkThrough(T);
 }
@@ -1540,6 +1552,7 @@ async function walkThrough(T) {
     await T.wait(Math.max(4500, Math.min(8000, text.length * 45)), true);
     i = T.jump !== null && T.jump !== undefined ? T.jump : i + 1;
   }
+  if (tour !== T) return;
   opened.forEach((d) => { d.open = false; });
   $('#trace-mode button[data-mode="read"]').click();
   finishTour(T);
