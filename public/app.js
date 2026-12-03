@@ -105,7 +105,7 @@ function renderFiles() {
   ul.innerHTML = state.files.map((f) => {
     const fails = (f.checks || []).filter((c) => !c.ok && c.severity !== 'info').length;
     const status = f.status === 'failed' ? '<span class="t-bad">Unreadable</span>' : f.status === 'partial' ? '<span class="t-warn">Partly read</span>' : f.ocr ? `<span>Scan · ${Math.round(f.ocr.mean_conf)}%</span>` : '<span>Read</span>';
-    const checks = f.checks && f.checks.length ? `<span class="dotsep ${fails ? 't-bad' : 't-ok'}">${fails ? `${fails} issue${fails > 1 ? 's' : ''} found` : `${f.checks.length} checks passed`}</span>` : '';
+    const checks = f.checks && f.checks.length ? `<span class="dotsep ${fails ? 't-bad' : 't-ok'}">${fails ? `${fails} issue${fails > 1 ? 's' : ''} found` : `${f.checks.length} check${f.checks.length === 1 ? '' : 's'} passed`}</span>` : '';
     return `<li data-id="${f.id}" title="${h(f.issues.join(' '))}">${fileIc(f.name)}<div class="file-meta"><div class="file-name">${h(f.name)}</div><div class="file-sub">${status}${checks}</div></div></li>`;
   }).join('');
   $$('li[data-id]', ul).forEach((li) => li.onclick = () => openFile(li.dataset.id));
@@ -754,6 +754,7 @@ function showTab(tab) {
 function srcText(f) {
   const p = f.provenance;
   if (!p) return `<span class="muted">${f.source_type === 'model_knowledge' ? 'General knowledge' : 'No source'}</span>`;
+  if (!p.file_id && f.source_type === 'model_knowledge') return `<span class="muted">General knowledge (no source document)</span>${p.quote ? `<div class="muted" style="font-size:11.5px">“${h(p.quote)}”</div>` : ''}`;
   if (!p.file_id) return `<span class="muted">Chat message</span>${p.quote ? `<div class="muted" style="font-size:11.5px">“${h(p.quote)}”</div>` : ''}`;
   const loc = p.locator_corrected || (p.cells && p.cells.length === 1 ? p.cells[0] : p.locator) || '';
   const where = p.page ? `p.${p.page} · line ${p.line || '?'}` : loc;
